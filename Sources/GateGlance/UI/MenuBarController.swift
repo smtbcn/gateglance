@@ -34,9 +34,13 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 
     var actions = PanelActions()
     var onVisibilityChange: ((Bool) -> Void)?
+    /// Panel açılmadan hemen önce: açık pencereler öne gelir (anahtar olmadan), sonra panel anahtar olur.
+    var onWillShow: (() -> Void)?
 
     var button: NSStatusBarButton? { statusItem.button }
     var isPopoverShown: Bool { popover.isShown }
+    /// Açık panelin penceresi (denetim için).
+    var popoverWindow: NSWindow? { popover.contentViewController?.view.window }
 
     private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
@@ -48,7 +52,10 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 
         popover.behavior = .transient
         popover.animates = false
+        // İçerik okun altına da uzanır: panel zemini (`Color.canvas`) ok dahil tek renk görünür.
+        popover.hasFullSizeContent = true
         popover.delegate = self
+        KeyboardFocusVisibility.shared.install()
 
         if let button = statusItem.button {
             button.target = self
@@ -138,16 +145,31 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                 self?.closePopover()
                 self?.actions.editServer(id)
             },
+            importServers: { [weak self] in
+                self?.closePopover()
+                self?.actions.importServers()
+            },
+            // Sonuç satırda göründüğü için panel açık kalır.
+            testServer: { [weak self] id in self?.actions.testServer(id) },
             openSettings: { [weak self] in
                 self?.closePopover()
                 self?.actions.openSettings()
             },
             quit: { [weak self] in self?.actions.quit() }
         ))
-        let controller = NSHostingController(rootView: view.gateGlanceRoot())
-        controller.sizingOptions = [.preferredContentSize]
+        onWillShow?()
+        let controller = PanelContainerController(rootView: view.gateGlanceRoot()) { [weak self] size in
+            guard let self, popover.isShown, popover.contentSize != size else { return }
+            popover.contentSize = size
+        }
         popover.contentViewController = controller
+        popover.contentSize = controller.fittingSize
+        // Fareyle açılınca odak halkası gizli başlar; klavye (Tab) ile açılır. Klavye ya da VoiceOver ile
+        // açıldıysa (olay fare değilse) halka görünür kalır.
+        let byMouse = [.leftMouseUp, .rightMouseUp, .leftMouseDown, .rightMouseDown].contains(NSApp.currentEvent?.type)
+        if byMouse { KeyboardFocusVisibility.shared.reset() }
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        KeyboardFocusVisibility.shared.revealWindow = popoverWindow
         NSApp.activate()
         model.setPanelVisible(true)
         ssh.setPanelVisible(true)
@@ -168,5 +190,53 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         model.setPanelVisible(false)
         ssh.setPanelVisible(false)
         onVisibilityChange?(false)
+    }
+}
+
+/// Panelin içeriğini NSPopover'ın güvenli alanına oturtur. Popover ok payını güvenli alan olarak verir; barındıran görünüm
+/// doğrudan içerik olursa bu pay ölçüye ikinci kez eklenir ve panelin sağında, üstünde gri şerit kalır.
+private final class PanelContainerController: NSViewController {
+    private let host: NSHostingController<AnyView>
+
+    init(rootView: some View, onResize: @escaping @MainActor (NSSize) -> Void) {
+        // İçerik kendi boyunda kalır; boyu değişince popover'a yerleşim bittikten sonra bildirilir.
+        host = NSHostingController(rootView: AnyView(
+            rootView
+                .fixedSize()
+                .background(GeometryReader { proxy in
+                    Color.clear.onChange(of: proxy.size, initial: true) { _, size in
+                        DispatchQueue.main.async { onResize(size) }
+                    }
+                })
+                .frame(maxHeight: .infinity, alignment: .top)
+        ))
+        host.sizingOptions = []
+        host.safeAreaRegions = []
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) kullanılmaz") }
+
+    var fittingSize: NSSize { host.sizeThatFits(in: NSSize(width: Metrics.panelWidth, height: 0)) }
+
+    override func loadView() {
+        view = NSView(frame: NSRect(origin: .zero, size: fittingSize))
+        // Zemin okun altına da uzanır.
+        let backdrop = NSHostingView(rootView: Color.canvas.ignoresSafeArea())
+        backdrop.sizingOptions = []
+        backdrop.frame = view.bounds
+        backdrop.autoresizingMask = [.width, .height]
+        view.addSubview(backdrop)
+        addChild(host)
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(host.view)
+        let area = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            host.view.leadingAnchor.constraint(equalTo: area.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: area.trailingAnchor),
+            host.view.topAnchor.constraint(equalTo: area.topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: area.bottomAnchor),
+        ])
     }
 }

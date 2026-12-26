@@ -16,6 +16,12 @@ final class VPNModel: ObservableObject {
     /// Kapanmayan tünel için "Zorla kapat" onayı.
     @Published var pendingForceClose = false
     @Published var notice: CardNotice?
+    /// Anahtara basıldı, hizmet henüz yanıtlamadı: kart ve menü simgesi isteği hemen gösterir (`displayStatus`).
+    /// Gerçek durum gelince, istek reddedilince ya da `OptimisticIntent.timeout` dolunca bırakılır.
+    @Published private(set) var intent: OptimisticIntent?
+    /// Kart içindeki kehribar uyarı satırı: kendi tünel açıkken başka bir VPN de görünüyorsa (dış VPN birlikte açık)
+    /// tek cümle. nil: satır yok. Durumdan türetilen kaynak bağlanınca buradan beslenir.
+    @Published var alongsideWarning: String?
     /// Denetim adresi art arda 3 kez yanıt vermedi (tünel açık sayılmaya devam eder).
     @Published private(set) var noResponse = false
     /// Ayarlar için: kasa anahtarının türü (yardımcı yoksa nil).
@@ -40,6 +46,9 @@ final class VPNModel: ObservableObject {
     var onHelperReconnected: () async -> Void = {}
 
     private var switchTarget: UUID?
+    private var intentTimeout: Task<Void, Never>?
+    /// Bağlanma isteği yoldayken kullanıcı kapattı: istek dönünce kapatılır.
+    private var cancelAfterConnect = false
     private var streamTask: Task<Void, Never>?
     private var probeMonitor: ProbeMonitor?
     private var probingProfile: UUID?
@@ -126,37 +135,49 @@ final class VPNModel: ObservableObject {
 
     /// Profil satırının durumu: yalnız etkin profil durumu taşır.
     func state(for id: UUID) -> TunnelState {
-        if status.state == .external { return .off }
-        return status.profileID == id ? status.state : .off
+        let shown = displayStatus
+        if shown.state == .external { return .off }
+        return shown.profileID == id ? shown.state : .off
     }
+
+    /// Kartın, profil satırlarının ve menü simgesinin gösterdiği durum: gerçek durum + yoldaki istek.
+    var displayStatus: TunnelStatus { intent?.display(over: status) ?? status }
 
     /// Durum kartının gösterdiği profil.
     var cardEntry: ProfileEntry? {
-        CardPresentation.subject(entries: entries, active: status.profileID, lastUsed: lastUsedID)
+        CardPresentation.subject(entries: entries, active: displayStatus.profileID, lastUsed: lastUsedID)
     }
 
     var cardText: CardText {
         CardPresentation.text(
-            status: status, noResponse: noResponse, hasProfiles: !entries.isEmpty, hasPassword: cardEntry?.hasPassword ?? false,
+            status: displayStatus, noResponse: noResponse, hasProfiles: !entries.isEmpty, hasPassword: cardEntry?.hasPassword ?? false,
             helperInstalled: isHelperInstalled
         )
     }
 
     /// Menü çubuğu simgesinin erişilebilirlik etiketi ve araç ipucu.
     var summary: String {
-        StatusPresentation.summary(status: status, entries: entries, noResponse: noResponse)
+        StatusPresentation.summary(status: displayStatus, entries: entries, noResponse: noResponse)
     }
 
     var iconKind: StatusIconKind {
-        StatusPresentation.iconKind(status: status, noResponse: noResponse, hasProfiles: !entries.isEmpty)
+        StatusPresentation.iconKind(status: displayStatus, noResponse: noResponse, hasProfiles: !entries.isEmpty)
     }
 
     // MARK: Eylemler
 
+    /// Anahtar: karar kullanıcının gördüğü duruma (`displayStatus`) göre verilir; yoldaki istek de sayılır.
     func setOn(_ on: Bool, for id: UUID) {
         guard let entry = entry(id) else { return }
+        let shown = displayStatus
         if !on {
             pendingSwitch = nil
+            if case .connect = intent {
+                // Bağlanma isteği henüz dönmedi: kart hemen kapalı görünür, istek dönünce kapatılır.
+                cancelAfterConnect = true
+                begin(.disconnect)
+                return
+            }
             disconnect()
             return
         }
@@ -165,14 +186,14 @@ final class VPNModel: ObservableObject {
             openEditor(id)
             return
         }
-        switch status.state {
+        switch shown.state {
         case .external:
             notice = .service(.externalActive)
         case .disconnecting:
             break
         case .connecting, .on:
-            if status.profileID != id { pendingSwitch = id }
-        case .failed(let failure) where status.profileID == id:
+            if shown.profileID != id { pendingSwitch = id }
+        case .failed(let failure) where shown.profileID == id:
             switch failure {
             case .wrongPassword: openEditor(id)  // Aynı şifreyle yeniden denenmez.
             case .certificateChanged, .otpRequired, .helperMissing: break
@@ -186,19 +207,51 @@ final class VPNModel: ObservableObject {
     func connect(_ id: UUID) {
         notice = nil
         remember(id)
+        cancelAfterConnect = false
+        begin(.connect(id))
         Task {
             do {
                 try await service.connect(id: id)
+                if cancelAfterConnect {
+                    cancelAfterConnect = false
+                    await service.disconnect()
+                }
             } catch let error as VPNServiceError {
+                // Ret: kart gerçek duruma döner, neden yazılır.
+                cancelAfterConnect = false
+                end(.connect(id))
                 notice = .service(error)
             } catch {
+                cancelAfterConnect = false
+                end(.connect(id))
                 notice = .text("Bağlanılamadı.")
             }
         }
     }
 
     func disconnect() {
+        if status.state == .connecting || status.state.isOn { begin(.disconnect) }
         Task { await service.disconnect() }
+    }
+
+    // MARK: İyimser durum
+
+    private func begin(_ next: OptimisticIntent) {
+        intent = next
+        intentTimeout?.cancel()
+        intentTimeout = Task { [weak self] in
+            try? await Task.sleep(for: OptimisticIntent.timeout)
+            guard !Task.isCancelled else { return }
+            self?.end(next)
+        }
+    }
+
+    /// Yalnız hâlâ aynı istek bekliyorsa bırakır (sonra gelen isteğe dokunmaz).
+    private func end(_ finished: OptimisticIntent) {
+        guard intent == finished else { return }
+        intent = nil
+        intentTimeout?.cancel()
+        intentTimeout = nil
     }
 
     /// Kapanmayan süreci SIGKILL ile sonlandırır; rotalar geri alınmaz.
@@ -303,6 +356,7 @@ final class VPNModel: ObservableObject {
     private func apply(_ next: TunnelStatus) {
         let previous = status
         guard next != previous else { return }
+        if let intent, intent.isSettled(by: next, previous: previous) { end(intent) }
         status = next
         if next.state != previous.state {
             pendingTrust = false

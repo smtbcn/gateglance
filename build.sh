@@ -11,7 +11,7 @@ BUNDLE_ID="com.smtbcn.gateglance"
 VERSION="0.1.0"
 # Artan derleme numarası (CFBundleVersion); her sürümde artırılır. Yardımcı bağlanan uygulamayı imza özetine (cdhash)
 # sabitler; numara yalnız yeni sürüm kaydedilirken eskiye dönüşü engellemek için karşılaştırılır.
-BUILD=3
+BUILD=4
 HELPER_NAME="gateglance-helper"
 HELPER_ID="com.smtbcn.gateglance.helper"
 GGSSH_NAME="gg-ssh"
@@ -72,6 +72,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+
+# Uygulama simgesi: Resources/AppIcon.icns varsa pakete girer ve Info.plist'e yazılır; yoksa sessizce atlanır
+# (sistemin varsayılan simgesi kullanılır). Simge, pencere açıkken Dock'ta ve Cmd+Tab'da görünür.
+if [ -f Resources/AppIcon.icns ]; then
+    cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+    /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon" "$APP/Contents/Info.plist"
+fi
 
 # İmza kimliğini düz metin olarak okur (dosya kaynak kod gibi çalıştırılmaz).
 SIGN_ID="${GATEGLANCE_SIGN_ID:-}"

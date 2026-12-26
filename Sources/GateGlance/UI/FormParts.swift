@@ -57,10 +57,8 @@ struct SwitchRow: View {
             HStack(spacing: 8) {
                 Text(title).font(.system(size: 13))
                 Spacer(minLength: 8)
-                Toggle(title, isOn: $isOn)
-                    .toggleStyle(.switch)
-                    .tint(.green)
-                    .labelsHidden()
+                PowerSwitch(label: title, isOn: isOn, size: .regular, showsGlyph: false) { isOn = $0 }
+                    .padding(.trailing, -5)
             }
             if let message {
                 Label {

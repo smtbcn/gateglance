@@ -9,7 +9,9 @@ struct SettingsView: View {
     @ObservedObject var ssh: SSHModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Metrics.sectionSpacing + 4) {
+        VStack(alignment: .leading, spacing: Space.l) {
+            WindowHeader(title: "Ayarlar", subtitle: "Başlangıç, bildirim, yardımcı ve terminal bağlantısı.", systemImage: "gearshape.fill", tone: .neutral)
+
             PanelGroup(title: "Genel") {
                 SwitchRow(
                     title: "Oturum açılınca başlat",
@@ -47,12 +49,13 @@ struct SettingsView: View {
             connectorGroup
 
             Text("GateGlance \(AppInfo.version)")
-                .font(.system(size: 12))
+                .font(.caption12)
                 .foregroundStyle(Color.secondaryText)
-                .padding(.leading, 4)
+                .padding(.leading, Space.xs)
         }
-        .padding(20)
-        .frame(width: 400)
+        .padding(Space.xxl)
+        .frame(width: Metrics.windowWidth)
+        .background(Color.canvas)
         .task {
             await model.loadHelperInfo()
             await ssh.refreshConnector()

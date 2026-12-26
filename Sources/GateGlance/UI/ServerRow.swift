@@ -1,26 +1,24 @@
 import GateGlanceCore
 import SwiftUI
 
-/// "Sunucular" grubunun içeriği: satırlar, boş hâl ve okuma hatası. Çok sunucuda grup kendi içinde kayar.
+/// "Sunucular" grubunun içeriği: satırlar ve okuma hatası. Çok sunucuda grup kendi içinde kayar.
 struct ServerGroupContent: View {
     @ObservedObject var ssh: SSHModel
     @ObservedObject var vpn: VPNModel
-    var edit: (UUID) -> Void
+    var actions: PanelActions
 
     /// Bu sayıdan fazla sunucuda liste kayar; yedinci satırın yarısı görünür kalır ki kaydığı anlaşılsın.
     static let visibleRows: CGFloat = 6
-    static let rowHeight: CGFloat = 45
+    static let rowHeight: CGFloat = 58
 
     var body: some View {
         if let message = ssh.sessionError {
             problemRow(message, retry: nil)
-            RowDivider()
+            if ssh.loadError != nil || !ssh.entries.isEmpty { RowDivider() }
         }
         if let message = ssh.loadError {
             problemRow(message, retry: { ssh.retryLoad() })
             if !ssh.entries.isEmpty { RowDivider() }
-        } else if ssh.entries.isEmpty {
-            EmptyRow(text: "Sunucu yok. Ekleyin, terminalde kısa adıyla bağlanın.")
         }
         if ssh.entries.count > Int(Self.visibleRows) {
             ScrollView { rows }
@@ -33,48 +31,48 @@ struct ServerGroupContent: View {
     private var rows: some View {
         VStack(spacing: 0) {
             ForEach(Array(ssh.entries.enumerated()), id: \.element.id) { index, entry in
-                if index > 0 { RowDivider(inset: 42) }
-                ServerRow(ssh: ssh, vpn: vpn, entry: entry, edit: { edit(entry.id) })
+                if index > 0 { RowDivider(inset: 32) }
+                ServerRow(ssh: ssh, vpn: vpn, entry: entry, actions: actions)
             }
         }
     }
 
     private func problemRow(_ message: String, retry: (() -> Void)?) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: Space.s) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 12))
-                .foregroundStyle(StatusTone.warning.icon)
+                .foregroundStyle(Color.toneWarning)
                 .accessibilityHidden(true)
             Text(message)
-                .font(.system(size: 12))
+                .font(.caption12)
                 .foregroundStyle(Color.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             if let retry {
-                Button("Yeniden dene", action: retry).buttonStyle(.action)
+                Button("Yeniden dene", action: retry).buttonStyle(.secondaryAction)
             }
         }
         .padding(.horizontal, Metrics.cardPadding)
-        .padding(.vertical, 8)
+        .padding(.vertical, Space.s)
         .frame(maxWidth: .infinity, minHeight: Metrics.rowHeight, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
 }
 
-/// Bir sunucu: simge, kısa ad, alt satırda kip ve durum; sağda kip menüsü ve erişim anahtarı.
-/// Satıra tıklamak düzenler. Kip yalnız menüden (ya da sağ tıkla) değişir; adres ve kullanıcı gösterilmez.
+/// Bir sunucu: renkli durum noktası, kısa ad, kip rozeti; altında `ssh ad` kopyalama ve durum; sağda erişim anahtarı ve
+/// "…" menüsü (Düzenle, Bağlantıyı dene, Kip, Sil). Adres ve kullanıcı gösterilmez. Silme satır içinde sorulur.
 struct ServerRow: View {
     @ObservedObject var ssh: SSHModel
     @ObservedObject var vpn: VPNModel
     let entry: SSHServerEntry
-    var edit: () -> Void
+    var actions: PanelActions
 
-    @State private var hovering = false
-    @FocusState private var focused: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var confirmingDelete = false
+    @State private var deleteError: String?
+    @State private var deleting = false
 
     private var server: SSHServer { entry.server }
-    private var isBusy: Bool { ssh.busy.contains(entry.id) }
+    private var isBusy: Bool { ssh.busy.contains(entry.id) || deleting }
 
     private var vpnNeed: SSHPresentation.VPNNeed {
         SSHPresentation.vpnNeed(
@@ -90,93 +88,74 @@ struct ServerRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 4) {
-            Button(action: edit) {
-                HStack(spacing: 10) {
-                    Image(systemName: "terminal")
-                        .font(.system(size: 15))
-                        .foregroundStyle(Color.secondaryText)
-                        .frame(width: 20)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: Space.s) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        // Nokta ad satırıyla hizalı; alt satır adın başından başlar.
+                        StatusDot(tone: Self.tone(status.tone, enabled: server.accessEnabled), size: 9)
+                            .frame(width: 12)
                         Text(server.alias)
-                            .font(.system(size: 13))
+                            .font(.rowTitle)
                             .lineLimit(1)
                             .truncationMode(.tail)
-                        subtitle
+                        Badge(text: SSHPresentation.modeLabel(server.mode), tone: server.mode == .passwordless ? .good : .neutral)
                     }
-                    Spacer(minLength: 4)
-                    Image(systemName: "pencil")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Color.secondaryText)
-                        .opacity(hovering || focused ? 1 : 0)
-                        .accessibilityHidden(true)
+                    HStack(spacing: 6) {
+                        CopyChip(text: "ssh \(server.alias)", accessibilityName: "ssh \(server.alias) komutunu kopyala")
+                        detailLine
+                    }
+                    .padding(.leading, 18)
                 }
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, minHeight: Metrics.rowHeight, alignment: .leading)
-                .contentShape(Rectangle())
+                Spacer(minLength: Space.xs)
+                PowerSwitch(label: "\(server.alias) erişimi", isOn: server.accessEnabled, size: .regular) {
+                    ssh.setAccess(entry.id, enabled: $0)
+                }
+                .disabled(isBusy)
+                .help(server.accessEnabled ? "Terminalden erişimi kapat" : "Terminalden erişimi aç")
+                menu
             }
-            .buttonStyle(PressScaleStyle())
-            .focused($focused)
-            .help(ssh.rowNotices[entry.id] ?? status.help ?? "Sunucuyu düzenle")
-            .accessibilityLabel("\(server.alias) sunucusunu düzenle")
-            .accessibilityValue(accessibilityStatus)
+            .padding(.leading, Metrics.cardPadding - 2)
+            .padding(.trailing, Space.s)
+            .padding(.vertical, Space.s)
+            .frame(minHeight: ServerGroupContent.rowHeight)
 
-            Menu {
-                modeItems
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Color.secondaryText)
-                    .frame(width: Metrics.minTarget, height: Metrics.minTarget)
-                    .contentShape(Rectangle())
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .disabled(isBusy)
-            .help("Kip ve düzenleme menüsü")
-            .accessibilityLabel("\(server.alias) için kip menüsü")
-
-            Toggle("\(server.alias) erişimi", isOn: Binding(
-                get: { server.accessEnabled },
-                set: { ssh.setAccess(entry.id, enabled: $0) }
-            ))
-            .toggleStyle(.switch)
-            .tint(.green)
-            .labelsHidden()
-            .disabled(isBusy)
-            .accessibilityLabel("\(server.alias) erişimi")
-            .accessibilityValue(server.accessEnabled ? "Açık" : "Kapalı")
+            if confirmingDelete { deleteConfirmation }
         }
-        .padding(.horizontal, Metrics.cardPadding)
-        .background(Color.primary.opacity(hovering ? 0.05 : 0))
-        .onHover { hovering = $0 }
-        .quickAnimation(reduceMotion, value: hovering)
-        .contextMenu { modeItems }
+        .help(ssh.rowNotices[entry.id] ?? status.help ?? "")
+        .contextMenu { menuItems }
         .accessibilityElement(children: .contain)
+        .accessibilityLabel(server.alias)
+        .accessibilityValue(accessibilityStatus)
     }
 
     // MARK: Alt satır
 
     @ViewBuilder
-    private var subtitle: some View {
+    private var detailLine: some View {
         if let notice = ssh.rowNotices[entry.id] {
-            line(symbol: "exclamationmark.triangle.fill", tone: .warning, text: notice, lines: 3)
+            line(symbol: "exclamationmark.triangle.fill", tone: .warning, text: notice, lines: 2)
         } else if isBusy {
-            line(symbol: nil, tone: .neutral, text: "Uygulanıyor…", lines: 1)
+            line(symbol: nil, tone: .neutral, text: deleting ? "Siliniyor…" : "Uygulanıyor…", lines: 1)
         } else if ssh.trying.contains(entry.id) {
             line(symbol: nil, tone: .neutral, text: "Deneniyor…", lines: 1)
         } else if let result = ssh.tryResults[entry.id] {
             line(symbol: result.isSuccess ? "checkmark.circle.fill" : "xmark.octagon.fill", tone: result.isSuccess ? .good : .danger, text: result.text, lines: 2)
-        } else {
-            // Uyarılar kısaltılmaz: gerekirse ikinci satıra sarar.
-            line(symbol: Self.symbol(status.tone), tone: status.tone, text: status.text, lines: status.tone == .neutral || status.tone == .good ? 1 : 2)
+        } else if let text = Self.detail(status.text, mode: server.mode) {
+            line(symbol: nil, tone: status.tone, text: text, lines: status.tone == .neutral || status.tone == .good ? 1 : 2)
         }
     }
 
+    /// Kip rozette yazdığı için durum metnindeki "Şifreli · " öneki atılır.
+    static func detail(_ text: String, mode: SSHMode) -> String? {
+        let label = SSHPresentation.modeLabel(mode)
+        if text == label { return nil }
+        let prefix = label + " · "
+        return text.hasPrefix(prefix) ? String(text.dropFirst(prefix.count)) : text
+    }
+
     private func line(symbol: String?, tone: SSHPresentation.Tone, text: String, lines: Int) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 4) {
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
             if let symbol {
                 Image(systemName: symbol)
                     .font(.system(size: 10))
@@ -184,8 +163,8 @@ struct ServerRow: View {
                     .accessibilityHidden(true)
             }
             Text(text)
-                .font(.system(size: 12))
-                .foregroundStyle(Color.secondaryText)
+                .font(.caption12)
+                .foregroundStyle(tone == .good ? Self.color(tone) : Color.secondaryText)
                 .lineLimit(lines)
                 .truncationMode(.tail)
                 .fixedSize(horizontal: false, vertical: lines > 1)
@@ -193,7 +172,18 @@ struct ServerRow: View {
     }
 
     private var accessibilityStatus: String {
-        ssh.rowNotices[entry.id] ?? status.text.replacingOccurrences(of: " · ", with: ", ")
+        let text = ssh.rowNotices[entry.id] ?? status.text.replacingOccurrences(of: " · ", with: ", ")
+        return server.accessEnabled ? text : text + ", erişim kapalı"
+    }
+
+    static func tone(_ tone: SSHPresentation.Tone, enabled: Bool) -> StatusTone {
+        guard enabled else { return .neutral }
+        switch tone {
+        case .neutral: return .neutral
+        case .good: return .good
+        case .warning: return .warning
+        case .danger: return .danger
+        }
     }
 
     static func symbol(_ tone: SSHPresentation.Tone) -> String? {
@@ -208,16 +198,36 @@ struct ServerRow: View {
     static func color(_ tone: SSHPresentation.Tone) -> Color {
         switch tone {
         case .neutral: return Color.secondaryText
-        case .good: return StatusTone.good.icon
-        case .warning: return StatusTone.warning.icon
-        case .danger: return StatusTone.danger.icon
+        case .good: return .toneGood
+        case .warning: return .toneWarning
+        case .danger: return .toneDanger
         }
     }
 
     // MARK: Menü
 
+    private var menu: some View {
+        Menu { menuItems } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color.secondaryText)
+                .frame(width: Metrics.minTarget, height: Metrics.minTarget)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .disabled(isBusy)
+        .keyboardFocusTone(cornerRadius: Radius.s)
+        .help("Sunucu menüsü")
+        .accessibilityLabel("\(server.alias) menüsü")
+    }
+
     @ViewBuilder
-    private var modeItems: some View {
+    private var menuItems: some View {
+        Button("Düzenle…") { actions.editServer(entry.id) }
+        Button("Bağlantıyı dene") { actions.testServer(entry.id) }
+        Divider()
         Picker("Kip", selection: Binding(
             get: { server.mode },
             set: { ssh.setMode(entry.id, to: $0) }
@@ -228,8 +238,50 @@ struct ServerRow: View {
         }
         .pickerStyle(.inline)
         Divider()
-        Button("Bağlantıyı dene") { ssh.tryConnection(entry.id) }
-            .disabled(ssh.trying.contains(entry.id))
-        Button("Düzenle…", action: edit)
+        Button("Sil…", role: .destructive) {
+            deleteError = nil
+            confirmingDelete = true
+        }
+    }
+
+    // MARK: Silme onayı
+
+    /// Satır içinde sorulur (panel bir uyarı penceresiyle kapanmasın). Vurgulu düğme güvenli seçenektir: "Vazgeç".
+    private var deleteConfirmation: some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            Text("“\(server.alias)” silinsin mi? Kayıtlı giriş bilgisi de silinir.")
+                .font(.body13)
+                .fixedSize(horizontal: false, vertical: true)
+            if let deleteError {
+                Text(deleteError)
+                    .font(.caption12)
+                    .foregroundStyle(Color.toneDanger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: Space.s) {
+                Button("Vazgeç") { confirmingDelete = false }
+                    .buttonStyle(.primaryAction)
+                Button("Sil") { delete() }
+                    .buttonStyle(.secondaryAction)
+                    .disabled(deleting)
+            }
+        }
+        .padding(.horizontal, Metrics.cardPadding)
+        .padding(.bottom, Space.m)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func delete() {
+        deleting = true
+        deleteError = nil
+        Task { @MainActor in
+            do {
+                try await ssh.delete(entry.id)
+                confirmingDelete = false
+            } catch {
+                deleteError = SSHPresentation.failureText(error, action: .delete)
+            }
+            deleting = false
+        }
     }
 }

@@ -30,6 +30,8 @@ enum SnapshotMode {
         var simulated = true
         /// nil: iki örnek sunucu.
         var servers: [SSHServerEntry]?
+        /// Kart içindeki kehribar uyarı satırı (dış VPN de açık).
+        var alongside: String?
     }
 
     static func run(directory: String) {
@@ -79,6 +81,11 @@ enum SnapshotMode {
             PanelCase(name: "yardimci-yok", entries: two, status: { _ in .off }, notice: .service(.helperUnavailable)),
             PanelCase(name: "yardimci-kurulu-degil", entries: two, status: { TunnelStatus(state: .failed(.helperMissing), profileID: $0) }),
             PanelCase(name: "gercek-kip", entries: two, status: on, traffic: sampleTraffic, simulated: false),
+            // Yeni tasarımın özet durumları (kontak sayfası).
+            PanelCase(name: "yalniz-vpn", entries: sampleEntries(count: 1), status: { _ in .off }, servers: []),
+            PanelCase(name: "vpn-3-sunucu", entries: two, status: on, traffic: sampleTraffic, servers: threeServers()),
+            PanelCase(name: "acik-dis-vpn", entries: two, status: on, traffic: sampleTraffic,
+                      alongside: "GateGlance dışında başka bir VPN de açık; trafik onun üzerinden gidebilir."),
         ]
 
         for (suffix, name) in [("acik", NSAppearance.Name.aqua), ("koyu", NSAppearance.Name.darkAqua)] {
@@ -93,6 +100,7 @@ enum SnapshotMode {
                     traffic: item.traffic, now: sampleNow
                 )
                 model.notice = item.notice
+                model.alongsideWarning = item.alongside
                 model.pendingTrust = item.pendingTrust
                 model.pendingForceClose = item.pendingForceClose
                 if let index = item.pendingSwitchIndex { model.pendingSwitch = item.entries[index].id }
@@ -153,6 +161,7 @@ enum SnapshotMode {
             )
         }
 
+        writeContactSheet(directory: outputURL)
         verifyEditorSizing()
         verifyStatusItem()
         verifyMeter()
@@ -180,6 +189,81 @@ enum SnapshotMode {
     }
 
     // MARK: Örnek veri
+
+    /// Üç sunucu: bağlı Şifresiz, Şifreli ve VPN isteyen Şifresiz.
+    static func threeServers() -> [SSHServerEntry] {
+        let keys = [PreviewSSHSamples.ed25519]
+        return [
+            SSHServerEntry(server: SSHServer(alias: "sunucu1", host: "sunucu1.example.com", username: "deneme", mode: .passwordless, hostKeys: keys),
+                           hasPassword: true, hasPrivateKey: false, hasPassphrase: false),
+            SSHServerEntry(server: SSHServer(alias: "sunucu2", host: "sunucu2.example.com", username: "deneme", mode: .prompt, hostKeys: keys),
+                           hasPassword: false, hasPrivateKey: false, hasPassphrase: false),
+            SSHServerEntry(server: SSHServer(alias: "sunucu3", host: "sunucu3.example.com", username: "deneme", mode: .passwordless,
+                                             accessEnabled: false, hostKeys: keys),
+                           hasPassword: false, hasPrivateKey: true, hasPassphrase: false),
+        ]
+    }
+
+    // MARK: Kontak sayfası
+
+    /// Seçili durumlar açık ve koyu temada yan yana, adlarıyla: `panel-durumlar.png` (1x).
+    static func writeContactSheet(directory: URL) {
+        let items: [(String, String)] = [
+            ("Bağlı", "panel-acik"), ("Kapalı", "panel-kapali"), ("Bağlanıyor", "panel-aciliyor"), ("Kapanıyor", "panel-kapaniyor"),
+            ("Hata: yanlış şifre", "panel-yanlis-sifre"), ("Kopma", "panel-koptu"), ("Dışarıdan açık", "panel-disaridan"),
+            ("Sertifika değişti", "panel-sertifika"), ("Bağlı + dış VPN uyarısı", "panel-acik-dis-vpn"), ("İlk açılış (boş)", "panel-bos"),
+            ("Yalnız VPN", "panel-yalniz-vpn"), ("VPN + 3 sunucu", "panel-vpn-3-sunucu"),
+            ("Profil penceresi", "profil-kayitli"), ("Ayarlar", "ayarlar"),
+        ]
+        let gap: CGFloat = 24, label: CGFloat = 26, columns = 2
+        struct Tile { let title: String; let light: NSImage; let dark: NSImage }
+        let tiles: [Tile] = items.compactMap { item in
+            guard let light = NSImage(contentsOf: directory.appendingPathComponent("\(item.1)-acik.png")),
+                  let dark = NSImage(contentsOf: directory.appendingPathComponent("\(item.1)-koyu.png")) else {
+                failures.append("kontak sayfası: \(item.1) görüntüsü yok")
+                return nil
+            }
+            return Tile(title: item.0, light: light, dark: dark)
+        }
+        func size(_ tile: Tile) -> NSSize {
+            NSSize(width: tile.light.size.width + gap / 2 + tile.dark.size.width, height: label + max(tile.light.size.height, tile.dark.size.height))
+        }
+        let rows = stride(from: 0, to: tiles.count, by: columns).map { Array(tiles[$0..<min($0 + columns, tiles.count)]) }
+        let width = rows.map { $0.reduce(gap) { $0 + size($1).width + gap } }.max() ?? 0
+        let height = rows.reduce(gap) { $0 + ($1.map { size($0).height }.max() ?? 0) + gap }
+        let sheet = NSImage(size: NSSize(width: width, height: height), flipped: true) { _ in
+            NSColor(white: 0.55, alpha: 1).setFill()
+            NSRect(x: 0, y: 0, width: width, height: height).fill()
+            var y = gap
+            for row in rows {
+                var x = gap
+                for tile in row {
+                    let title = NSAttributedString(string: tile.title, attributes: [
+                        .font: NSFont.systemFont(ofSize: 15, weight: .semibold), .foregroundColor: NSColor.white,
+                    ])
+                    title.draw(at: NSPoint(x: x, y: y + 2))
+                    tile.light.draw(in: NSRect(x: x, y: y + label, width: tile.light.size.width, height: tile.light.size.height),
+                                    from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                    let darkX = x + tile.light.size.width + gap / 2
+                    tile.dark.draw(in: NSRect(x: darkX, y: y + label, width: tile.dark.size.width, height: tile.dark.size.height),
+                                   from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                    x += size(tile).width + gap
+                }
+                y += (row.map { size($0).height }.max() ?? 0) + gap
+            }
+            return true
+        }
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(width), pixelsHigh: Int(height), bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ) else { return }
+        rep.size = NSSize(width: width, height: height)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        sheet.draw(in: NSRect(x: 0, y: 0, width: width, height: height))
+        NSGraphicsContext.restoreGraphicsState()
+        try? rep.representation(using: .png, properties: [:])?.write(to: directory.appendingPathComponent("panel-durumlar.png"))
+    }
 
     static func sampleEntries(count: Int) -> [ProfileEntry] {
         let all = [

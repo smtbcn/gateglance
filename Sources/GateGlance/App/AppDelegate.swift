@@ -43,7 +43,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 (VPNProfile(name: "Yedek VPN", host: "yedek.example.com", username: "deneme"), Secret("deneme")),
             ]
         }
-        let service = AppDelegate.makeService(isTestMode: isTestMode, scenario: scenario, seed: seed)
+        var service = AppDelegate.makeService(isTestMode: isTestMode, scenario: scenario, seed: seed)
+        // Deneme kipinde gerçek hizmetin gecikmesi taklit edilebilir (tek tık denetimi için).
+        if scenarioName != nil, let delay = environment["GATEGLANCE_FAKE_CONNECT_DELAY_MS"].flatMap(Int.init), delay > 0 {
+            service = LatencyVPNService(
+                base: service, delay: .milliseconds(delay), rejectConnect: environment["GATEGLANCE_FAKE_CONNECT_REJECT"] == "1"
+            )
+        }
         model = VPNModel(service: service, lastProfile: LastProfileStore(defaults: suite ?? .standard))
         let services = AppDelegate.makeSSHServices(
             vpn: service, isTestMode: isTestMode, testHome: environment["GATEGLANCE_TEST_SSH_HOME"], seedSamples: scenarioName != nil
@@ -160,7 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         NSApp.setActivationPolicy(.accessory)
-        MainMenu.install()
+        MainMenu.install(settingsTarget: self)
         observeTerminateSignal()
 
         let windows = WindowCoordinator(vpn: model, ssh: ssh, settings: settings, loginItem: loginItem)
@@ -177,13 +183,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             editProfile: { [weak windows] id in windows?.showEditor(for: id) },
             editServer: { [weak windows] id in windows?.showServerEditor(for: id) },
             importServers: { [weak windows] in windows?.showServerImport() },
+            testServer: { [weak ssh] id in ssh?.tryConnection(id) },
             openSettings: { [weak windows] in windows?.showSettings() },
             quit: { NSApp.terminate(nil) }
         )
+        menuBar.onWillShow = { [weak windows] in windows?.orderFrontOpenWindows() }
         self.menuBar = menuBar
         model.start()
         ssh.start()
         observeWakeAndNetwork()
+        // Yalnız deneme kipinde (taklit hizmet): panele süreç içinden gerçek fare olayı yollayan denetim.
+        if model.isSimulated, ProcessInfo.processInfo.environment["GATEGLANCE_FAKE_SCENARIO"] != nil,
+           ProcessInfo.processInfo.environment["GATEGLANCE_SELF_CHECK"] == "panel-click" {
+            let check = PanelClickCheck(model: model, menuBar: menuBar, windows: windows)
+            Task { @MainActor in await check.run() }
+        }
+    }
+
+    /// Dock simgesine tıklanınca (pencere açıkken uygulama Dock'tadır) açık pencere öne gelir; yoksa panel açılır.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if windows?.bringToFront() != true { menuBar?.showPopover() }
+        return true
+    }
+
+    @objc func showSettingsFromMenu(_ sender: Any?) {
+        windows?.showSettings()
     }
 
     /// Uyanma ve ağ değişiminde yardımcıdan güncel durumu ister (süreç ve dışarıdan açık VPN yeniden denetlenir).
@@ -250,37 +274,49 @@ private final class TerminationReply {
     }
 }
 
-/// Menü çubuğu uygulamasında da Cmd+C/V/X/A ve Cmd+W çalışsın diye asgari ana menü.
+/// Ana menü. Uygulama yalnız menü çubuğundayken görünmez ama kısayolları (⌘C/V/X/A, ⌘W) pencerelerde çalışır;
+/// bir pencere açıkken (`.regular`) menü çubuğunda görünür.
 @MainActor
 enum MainMenu {
-    static func install() {
+    static func install(settingsTarget: AnyObject? = nil) {
         let main = NSMenu()
 
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "GateGlance")
+        let settings = appMenu.addItem(withTitle: "Ayarlar…", action: #selector(AppDelegate.showSettingsFromMenu(_:)), keyEquivalent: ",")
+        settings.target = settingsTarget
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "GateGlance'i gizle", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let others = appMenu.addItem(withTitle: "Diğerlerini gizle", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        others.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "GateGlance'ten çık", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         main.addItem(appItem)
 
         let editItem = NSMenuItem()
         let edit = NSMenu(title: "Düzen")
-        edit.addItem(withTitle: "Geri Al", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Geri al", action: Selector(("undo:")), keyEquivalent: "z")
         edit.addItem(withTitle: "Yinele", action: Selector(("redo:")), keyEquivalent: "Z")
         edit.addItem(.separator())
         edit.addItem(withTitle: "Kes", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         edit.addItem(withTitle: "Kopyala", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Yapıştır", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(withTitle: "Tümünü Seç", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(withTitle: "Tümünü seç", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = edit
         main.addItem(editItem)
 
         let windowItem = NSMenuItem()
         let window = NSMenu(title: "Pencere")
+        window.addItem(withTitle: "Küçült", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         window.addItem(withTitle: "Kapat", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        window.addItem(.separator())
+        window.addItem(withTitle: "Tümünü öne getir", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
         windowItem.submenu = window
         main.addItem(windowItem)
 
         NSApp.mainMenu = main
+        NSApp.windowsMenu = window
     }
 }
 

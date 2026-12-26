@@ -2,7 +2,9 @@ import AppKit
 import GateGlanceCore
 import SwiftUI
 
-/// Profil ve ayar pencerelerini açar. Uygulama menü çubuğu uygulaması olduğundan pencereler öne getirilir.
+/// Profil, sunucu ve ayar pencerelerini açar. Bir pencere açıkken uygulama Dock'ta ve Cmd+Tab'da görünür
+/// (`.regular`, ana menü ile ⌘V çalışır); son pencere kapanınca yeniden yalnız menü çubuğundadır (`.accessory`).
+/// Kaydedilmemiş yazı varken kapatma sorulur; pencerenin arkaya gitmesi formu silmez.
 @MainActor
 final class WindowCoordinator: NSObject, NSWindowDelegate {
     private let vpn: VPNModel
@@ -13,12 +15,89 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
     private var serverEditors: [ObjectIdentifier: (window: NSWindow, model: SSHEditorModel)] = [:]
     private var importWindows: [ObjectIdentifier: (window: NSWindow, model: SSHImportModel)] = [:]
     private var settingsWindow: NSWindow?
+    /// Kullanıcının yazı yazdığı düzenleme pencereleri (alan değişimi bildirimiyle işaretlenir).
+    private var editedWindows = Set<ObjectIdentifier>()
+    private var textObserver: NSObjectProtocol?
 
     init(vpn: VPNModel, ssh: SSHModel, settings: Settings, loginItem: LoginItem) {
         self.vpn = vpn
         self.ssh = ssh
         self.settings = settings
         self.loginItem = loginItem
+        super.init()
+        // Pencerelerdeki her yazı alanı (TextField, SecureField) değişince bildirim gönderir; hangi model olursa olsun
+        // "kaydedilmemiş yazı" böyle anlaşılır.
+        textObserver = NotificationCenter.default.addObserver(
+            forName: NSControl.textDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let window = (note.object as? NSView)?.window else { return }
+            MainActor.assumeIsolated { self?.markEdited(window) }
+        }
+    }
+
+    // MARK: Uygulama kipi (Dock) ve öne getirme
+
+    /// Açık (görünür) pencereler.
+    var openWindows: [NSWindow] {
+        (editors.values.map(\.window) + serverEditors.values.map(\.window) + importWindows.values.map(\.window) + [settingsWindow].compactMap { $0 })
+            .filter(\.isVisible)
+    }
+
+    /// Menü simgesine tıklanınca: açık pencereler öne gelir ama anahtar olmaz, panel açılıp kullanılabilir kalır.
+    func orderFrontOpenWindows() {
+        for window in openWindows { window.orderFront(nil) }
+    }
+
+    /// Dock simgesi: açık pencere varsa öne gelir. Yoksa false.
+    @discardableResult
+    func bringToFront() -> Bool {
+        let windows = openWindows
+        guard let first = windows.first else { return false }
+        for window in windows.dropFirst() { window.orderFront(nil) }
+        first.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+        return true
+    }
+
+    private func updateActivationPolicy() {
+        let wanted: NSApplication.ActivationPolicy = openWindows.isEmpty ? .accessory : .regular
+        guard NSApp.activationPolicy() != wanted else { return }
+        NSApp.setActivationPolicy(wanted)
+    }
+
+    // MARK: Kaydedilmemiş değişiklik
+
+    private func markEdited(_ window: NSWindow) {
+        let key = ObjectIdentifier(window)
+        guard editors[key] != nil || serverEditors[key] != nil || importWindows[key] != nil else { return }
+        editedWindows.insert(key)
+    }
+
+    private func hasUnsavedChanges(_ window: NSWindow) -> Bool {
+        let key = ObjectIdentifier(window)
+        if let editor = editors[key], editor.model.hasUnsavedChanges { return true }
+        if let editor = serverEditors[key] { return editor.model.hasUnsavedChanges }
+        if let importer = importWindows[key] { return importer.model.hasUnsavedChanges }
+        return editedWindows.contains(key) && editors[key] != nil
+    }
+
+    /// Kapatma düğmesi ve ⌘W buradan geçer; kaydet ve "Vazgeç" geçmez. Varsayılan (Return) güvenli seçenektir.
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard hasUnsavedChanges(sender) else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Kaydedilmemiş değişiklikler var"
+        alert.informativeText = "Kaydetmeden kapatırsanız yazdıklarınız silinir."
+        alert.addButton(withTitle: "Düzenlemeye dön").keyEquivalent = "\r"
+        let discard = alert.addButton(withTitle: "Kaydetmeden kapat")
+        discard.hasDestructiveAction = true
+        alert.beginSheetModal(for: sender) { [weak self, weak sender] response in
+            guard response == .alertSecondButtonReturn, let sender else { return }
+            MainActor.assumeIsolated {
+                self?.editedWindows.remove(ObjectIdentifier(sender))
+                sender.close()
+            }
+        }
+        return false
     }
 
     func showEditor(for id: UUID?) {
@@ -108,7 +187,7 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
         controller.sizingOptions = [.preferredContentSize]
         let window = FocusRinglessWindow(contentViewController: controller)
         window.title = title
-        window.styleMask = [.titled, .closable]
+        window.styleMask = [.titled, .closable, .miniaturizable]
         window.isReleasedWhenClosed = false
         // Pencere zemini panelle aynı belirteç; gruplar bunun üstünde `Color.surface` ile durur.
         window.backgroundColor = NSColor(Palette.canvas)
@@ -119,6 +198,7 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
     private func present(_ window: NSWindow) {
         if !window.isVisible { window.center() }
         window.makeKeyAndOrderFront(nil)
+        updateActivationPolicy()
         NSApp.activate()
     }
 
@@ -135,5 +215,8 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
             importer.model.clearSecrets()
         }
         if window === settingsWindow { settingsWindow = nil }
+        editedWindows.remove(ObjectIdentifier(window))
+        // Pencere bu çağrıdan sonra görünmez olur; kip bir sonraki turda güncellenir.
+        DispatchQueue.main.async { [weak self] in self?.updateActivationPolicy() }
     }
 }

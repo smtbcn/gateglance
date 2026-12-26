@@ -10,6 +10,8 @@ final class ProfileEditorModel: ObservableObject {
     private let vpn: VPNModel
 
     @Published var draft: ProfileDraft
+    /// Pencere açıldığındaki alanlar; kapatırken kaydedilmemiş değişiklik bununla anlaşılır.
+    private let initialDraft: ProfileDraft
     @Published var password = ""
     @Published var errors: [ProfileField: String] = [:]
     @Published var formError: String?
@@ -23,8 +25,13 @@ final class ProfileEditorModel: ObservableObject {
         id = entry?.id ?? UUID()
         isNew = entry == nil
         hasStoredPassword = entry?.hasPassword ?? false
-        draft = entry.map { ProfileDraft(profile: $0.profile) } ?? ProfileDraft()
+        let start = entry.map { ProfileDraft(profile: $0.profile) } ?? ProfileDraft()
+        draft = start
+        initialDraft = start
     }
+
+    /// Alanlardan biri değişti ya da şifre yazıldı.
+    var hasUnsavedChanges: Bool { draft != initialDraft || !password.isEmpty }
 
     var title: String { isNew ? "Profil ekle" : "Profili düzenle" }
 
@@ -103,22 +110,32 @@ final class ProfileEditorModel: ObservableObject {
 struct ProfileEditorView: View {
     @ObservedObject var model: ProfileEditorModel
     @State private var advancedOpen: Bool
+    @State private var certificateOpen: Bool
+
+    private static let advancedFields: [ProfileField] = [.port, .realm, .probeAddress]
 
     init(model: ProfileEditorModel) {
         self.model = model
         let draft = model.draft
-        let hasAdvanced = !draft.realm.isEmpty || !draft.probeAddress.isEmpty
-        let hasAdvancedError = model.errors[.realm] != nil || model.errors[.probeAddress] != nil
+        let hasAdvanced = !draft.realm.isEmpty || !draft.probeAddress.isEmpty || (!draft.port.isEmpty && draft.port != "443")
+        let hasAdvancedError = Self.advancedFields.contains { model.errors[$0] != nil }
         _advancedOpen = State(initialValue: hasAdvanced || hasAdvancedError)
+        _certificateOpen = State(initialValue: !draft.trustedCerts.isEmpty || model.errors[.trustedCerts] != nil)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Metrics.sectionSpacing + 4) {
+        VStack(alignment: .leading, spacing: Space.l) {
+            WindowHeader(
+                title: model.title,
+                subtitle: model.isNew ? "Bir kez kaydedin, panelden tek tıkla bağlanın." : "Değişiklik kaydedilince bir sonraki bağlantıda kullanılır.",
+                systemImage: "shield.lefthalf.filled"
+            )
+
             if let formError = model.formError {
                 NoticeBox(kind: .error, text: formError)
             }
 
-            PanelGroup(title: "Bağlantı") {
+            GroupCard {
                 FormRow(label: "Ad", error: model.errors[.name]) {
                     TextField("", text: bind(\.name, .name), prompt: Text("Ofis VPN"))
                         .accessibilityLabel("Ad")
@@ -127,11 +144,6 @@ struct ProfileEditorView: View {
                 FormRow(label: "Adres", error: model.errors[.host]) {
                     TextField("", text: bind(\.host, .host), prompt: Text("vpn.example.com"))
                         .accessibilityLabel("Adres")
-                }
-                RowDivider()
-                FormRow(label: "Port", error: model.errors[.port]) {
-                    TextField("", text: bind(\.port, .port), prompt: Text("443"))
-                        .accessibilityLabel("Port")
                 }
                 RowDivider()
                 FormRow(label: "Kullanıcı adı", error: model.errors[.username]) {
@@ -149,7 +161,7 @@ struct ProfileEditorView: View {
                 }
             }
 
-            PanelGroup(title: "Sertifika (isteğe bağlı)") {
+            DisclosureSection("Sertifika", summary: model.draft.trustedCerts.isEmpty ? "isteğe bağlı" : "parmak izi kayıtlı", isOpen: $certificateOpen) {
                 FormRow(label: "Sertifika parmak izi", error: model.errors[.trustedCerts],
                         helper: "Her satıra bir parmak izi. İki nokta ve boşluklu yapıştırma kabul edilir.", stacked: true) {
                     TextField("", text: bind(\.trustedCerts, .trustedCerts), prompt: Text("64 haneli onaltılık değer"), axis: .vertical)
@@ -159,7 +171,12 @@ struct ProfileEditorView: View {
                 }
             }
 
-            AdvancedGroup(title: "Gelişmiş", isOpen: $advancedOpen) {
+            DisclosureSection("Gelişmiş", summary: "port, realm, denetim adresi", isOpen: $advancedOpen) {
+                FormRow(label: "Port", error: model.errors[.port]) {
+                    TextField("", text: bind(\.port, .port), prompt: Text("443"))
+                        .accessibilityLabel("Port")
+                }
+                RowDivider()
                 FormRow(label: "Realm", error: model.errors[.realm]) {
                     TextField("", text: bind(\.realm, .realm), prompt: Text("İsteğe bağlı"))
                         .accessibilityLabel("Realm")
@@ -172,28 +189,30 @@ struct ProfileEditorView: View {
                 }
             }
 
-            HStack {
+            HStack(spacing: Space.s) {
                 if !model.isNew {
                     Button("Sil…") { model.confirmingDelete = true }
-                        .buttonStyle(.action)
+                        .buttonStyle(GhostButtonStyle(color: .toneDanger))
                         .disabled(model.saving)
                 }
                 Spacer()
                 Button("Vazgeç") { model.close() }
                     .keyboardShortcut(.cancelAction)
-                    .buttonStyle(.action)
-                Button("Kaydet") { model.save() }
+                    .buttonStyle(.secondaryLarge)
+                Button(model.saving ? "Kaydediliyor…" : "Kaydet") { model.save() }
                     .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.actionProminent)
+                    .buttonStyle(.primaryLarge)
                     .disabled(model.saving)
             }
-            .padding(.top, 4)
+            .padding(.top, Space.xs)
         }
         .textFieldStyle(.plain)
-        .padding(20)
-        .frame(width: 440)
+        .padding(Space.xxl)
+        .frame(width: Metrics.windowWidth)
+        .background(Color.canvas)
         .onChange(of: model.errors) { _, errors in
-            if errors[.realm] != nil || errors[.probeAddress] != nil { advancedOpen = true }
+            if Self.advancedFields.contains(where: { errors[$0] != nil }) { advancedOpen = true }
+            if errors[.trustedCerts] != nil { certificateOpen = true }
         }
         .confirmationDialog(
             "“\(model.draft.name)” silinsin mi?",

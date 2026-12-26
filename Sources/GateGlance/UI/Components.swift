@@ -694,7 +694,7 @@ struct PowerSwitch: View {
         return ZStack(alignment: isOn ? .trailing : .leading) {
             Capsule()
                 .fill(trackFill)
-                .overlay(Capsule().strokeBorder(trackBorder, lineWidth: 1.5))
+                .overlay(Capsule().inset(by: 0.75).stroke(trackBorder, lineWidth: 1.5))
             Circle()
                 .fill(knobFill)
                 .frame(width: knob, height: knob)
