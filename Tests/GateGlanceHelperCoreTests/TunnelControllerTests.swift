@@ -86,9 +86,12 @@ final class TunnelControllerTests: XCTestCase {
 
         let expectedEnv: [String: String] = [
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C", "OPENSSL_CONF": "/dev/null",
-            "OPENSSL_MODULES": root.paths.opensslModules, "SSL_CERT_FILE": root.paths.caFile,
+            "OPENSSL_MODULES": root.paths.opensslModules, "OPENSSL_ENGINES": root.paths.opensslModules,
+            "SSL_CERT_FILE": root.paths.caFile,
+            // Kullanıcının yazabildiği derleme klasörü (/opt/homebrew/etc/openssl@3/certs) yerine root'a ait boş klasör.
+            "SSL_CERT_DIR": root.paths.certDir,
         ]
-        // Sürecin başlangıçtaki ortamı (çekirdekten): tam olarak bu beş değişken, çağıranın hiçbir şeyi yok.
+        // Sürecin başlangıçtaki ortamı (çekirdekten): tam olarak bu yedi değişken, çağıranın hiçbir şeyi yok.
         let livePID = Int32(try XCTUnwrap(observed["pid"] as? Int))
         let live = try XCTUnwrap(TestProcesses.argumentsAndEnvironment(of: livePID))
         XCTAssertEqual(Set(live.env), Set(expectedEnv.map { "\($0.key)=\($0.value)" }))
@@ -101,7 +104,8 @@ final class TunnelControllerTests: XCTestCase {
         XCTAssertEqual(observed["openDescriptors"] as? [Int], [], "0, 1, 2 dışında açık tanıtıcı kalmamalı")
         XCTAssertEqual(observed["stdinIsPipe"] as? Bool, true)
         XCTAssertEqual(observed["sigpipeIgnored"] as? Bool, false, "çağıranın yok saydığı sinyaller çocuğa geçmemeli")
-        XCTAssertEqual(observed["confText"] as? String, try ConfigWriter.render(profile))
+        XCTAssertEqual(observed["confText"] as? String, try ConfigWriter.render(profile, caFile: root.paths.caFile))
+        XCTAssertTrue((observed["confText"] as? String ?? "").contains("ca-file = \(root.paths.caFile)\n"))
 
         // Ayar dosyası okununca silinir.
         let gone = await eventually { !FileManager.default.fileExists(atPath: argv[2]) }

@@ -16,6 +16,8 @@ public enum HelperRegistrationError: Error, Equatable, Sendable {
     case setupIncomplete
     /// Yardımcı kaydı yazamadı ya da mevcut kayıt okunamıyor.
     case storage
+    /// Yardımcıda başka sürüm denetimleri sürüyor.
+    case busy
     /// Yardımcı süre içinde yanıt vermedi (onay penceresi açık kalmış olabilir).
     case timedOut
     /// Yanıt veren tarafın imzası yardımcının şartını sağlamıyor: yanıt kabul edilmedi.
@@ -31,6 +33,7 @@ public enum HelperRegistrationError: Error, Equatable, Sendable {
         case .authorizationRequired: return "Sistem onayı verilmedi."
         case .setupIncomplete: return VPNServiceError.setupIncomplete.message
         case .storage: return "Yardımcı kaydı yazamadı. Yardımcıyı yeniden kurun."
+        case .busy: return "Yardımcıda başka bir sürüm denetimi sürüyor. Biraz sonra yeniden deneyin."
         case .timedOut: return "Yardımcı zamanında yanıt vermedi."
         case .helperNotTrusted: return "Yardımcının imzası beklenenle eşleşmiyor; yanıtı kabul edilmedi."
         case .helperUnavailable: return "Yardımcıya ulaşılamadı."
@@ -47,6 +50,7 @@ public enum HelperRegistrationError: Error, Equatable, Sendable {
         case "authorizationRequired": self = .authorizationRequired
         case "setupIncomplete": self = .setupIncomplete
         case "storage": self = .storage
+        case "busy": self = .busy
         default: self = .helperUnavailable
         }
     }
@@ -73,8 +77,8 @@ private final class FirstResult: @unchecked Sendable {
 /// her iletiyi bu şarta göre denetler, şartı sağlamayan taraftan gelen yanıt yerine `helperNotTrusted` döner.
 /// Giden istek bu denetimden geçmez; hizmet adı `.privileged` ile sistem alanında aranır ve o adı yalnız root kaydedebilir.
 public final class HelperRegistrationClient: @unchecked Sendable {
-    /// Onay penceresi açıkken kullanıcı bekleyebilir; süre buna göre uzundur.
-    public static let defaultTimeout: Duration = .seconds(180)
+    /// Onay penceresi açıkken kullanıcı bekleyebilir; süre buna göre uzundur (diğer onaylı çağrılarla aynı, sonlu).
+    public static let defaultTimeout: Duration = HelperCallTimeouts.standard.approval
 
     private let makeConnection: @Sendable () -> NSXPCConnection?
     private let requirement: String?

@@ -38,10 +38,10 @@ final class HelperXPCServer: NSObject, HelperXPC {
         }
     }
 
-    func saveProfile(_ profile: Data, password: Data?, authorization: Data?, reply: @escaping (Data) -> Void) {
+    func saveProfile(_ profile: Data, password: NSData?, authorization: Data?, reply: @escaping (Data) -> Void) {
         let box = ReplyBox(reply: reply)
         // XPC'den gelen düz bayt hemen `Secret` tamponuna kopyalanır.
-        let secret = password.map { Secret(data: $0) }
+        let secret = password.map(Secret.init(nsData:))
         Task { [service] in
             box.reply(await Reply<Empty>.encoded {
                 guard let decoded = try? JSONDecoder().decode(VPNProfile.self, from: profile) else {

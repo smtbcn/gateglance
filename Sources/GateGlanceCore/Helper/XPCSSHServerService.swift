@@ -1,21 +1,5 @@
 import Foundation
 
-/// Bir sürekliliğin yalnız bir kez sürdürülmesini sağlar (yanıt ile bağlantı hatası yarışabilir).
-private final class OnceResume<Value: Sendable>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<Value, Error>?
-
-    init(_ continuation: CheckedContinuation<Value, Error>) { self.continuation = continuation }
-
-    func resume(_ result: Result<Value, Error>) {
-        lock.lock()
-        let pending = continuation
-        continuation = nil
-        lock.unlock()
-        pending?.resume(with: result)
-    }
-}
-
 /// `loginSecret` yanıtı: zarf ve XPC'den gelir gelmez `Secret` tamponlarına kopyalanan sırlar.
 private struct LoginReply: Sendable {
     var envelope: Data
@@ -26,6 +10,7 @@ private struct LoginReply: Sendable {
 
 /// SSH sunucu çağrıları, VPN ile aynı bağlantı üzerinden: `reconnect()` ikisini birlikte yeniler.
 /// Sırlar JSON'a girmez; giderken `Secret.wipingCopy()` ile kopyalanır, kopyalar bırakılınca sıfırlanır.
+/// Süreler VPN çağrılarıyla aynı (`HelperCallTimeouts`): dış biçimli istek uzun, gerisi kısa; süre dolunca `helperUnavailable`.
 extension XPCVPNService: SSHServerService {
     public func servers() async throws -> [SSHServerEntry] {
         try await sshCall { $0.listServers(reply: $1) }
@@ -42,7 +27,7 @@ extension XPCVPNService: SSHServerService {
             let password = Self.wipingCopy(credentials.password)
             let privateKey = Self.wipingCopy(credentials.privateKey)
             let passphrase = Self.wipingCopy(credentials.passphrase)
-            let _: Empty = try await self.sshCall {
+            let _: Empty = try await self.sshCall(timeout: self.timeout(authorization)) {
                 $0.saveServer(
                     serverData, changes: changesData, password: password, privateKey: privateKey, passphrase: passphrase,
                     authorization: authorization, reply: $1
@@ -57,23 +42,26 @@ extension XPCVPNService: SSHServerService {
 
     public func setMode(id: UUID, mode: SSHMode) async throws {
         try await withAuthorizationRetry { authorization in
-            let _: Empty = try await self.sshCall { $0.setServerMode(id.uuidString, mode: mode.rawValue, authorization: authorization, reply: $1) }
+            let _: Empty = try await self.sshCall(timeout: self.timeout(authorization)) { $0.setServerMode(id.uuidString, mode: mode.rawValue, authorization: authorization, reply: $1) }
         }
     }
 
     public func setAccess(id: UUID, enabled: Bool) async throws {
         try await withAuthorizationRetry { authorization in
-            let _: Empty = try await self.sshCall { $0.setServerAccess(id.uuidString, enabled: enabled, authorization: authorization, reply: $1) }
+            let _: Empty = try await self.sshCall(timeout: self.timeout(authorization)) { $0.setServerAccess(id.uuidString, enabled: enabled, authorization: authorization, reply: $1) }
         }
     }
 
     public func loginSecret(id: UUID) async throws -> SSHLoginSecret {
+        let limit = timeouts.ordinary
         let reply: LoginReply = try await withCheckedThrowingContinuation { continuation in
-            let once = OnceResume(continuation)
+            let once = TimedResume<LoginReply>(continuation)
             guard let remote = sshRemote(onFailure: { once.resume(.failure(SSHServiceError.helperUnavailable)) }) else {
                 once.resume(.failure(SSHServiceError.helperUnavailable))
                 return
             }
+            once.expire(after: limit, with: SSHServiceError.helperUnavailable)
+            // Süre dolduktan sonra gelen sırlar `Secret`'a kopyalanır ve hemen bırakılır (sıfırlanır); devam yok sayılır.
             remote.loginSecret(id.uuidString) { envelope, password, privateKey, passphrase in
                 once.resume(.success(LoginReply(
                     envelope: envelope, password: password.map(Secret.init(nsData:)),
@@ -92,6 +80,11 @@ extension XPCVPNService: SSHServerService {
         return nil
     }
 
+    /// Dış biçimli istek onay penceresini bekleyebilir.
+    private func timeout(_ authorization: Data?) -> Duration {
+        authorization == nil ? timeouts.ordinary : timeouts.approval
+    }
+
     private func withAuthorizationRetry(_ send: (Data?) async throws -> Void) async throws {
         do {
             try await send(nil)
@@ -107,14 +100,16 @@ extension XPCVPNService: SSHServerService {
     }
 
     private func sshCall<V: Codable & Sendable>(
-        _ body: @escaping (HelperXPC, @escaping (Data) -> Void) -> Void
+        timeout: Duration? = nil, _ body: @escaping (HelperXPC, @escaping (Data) -> Void) -> Void
     ) async throws -> V {
+        let limit = timeout ?? timeouts.ordinary
         let data: Data = try await withCheckedThrowingContinuation { continuation in
-            let once = OnceResume(continuation)
+            let once = TimedResume<Data>(continuation)
             guard let remote = sshRemote(onFailure: { once.resume(.failure(SSHServiceError.helperUnavailable)) }) else {
                 once.resume(.failure(SSHServiceError.helperUnavailable))
                 return
             }
+            once.expire(after: limit, with: SSHServiceError.helperUnavailable)
             body(remote) { once.resume(.success($0)) }
         }
         return try Reply<V>.decodeSSH(data)

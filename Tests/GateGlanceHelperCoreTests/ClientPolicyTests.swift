@@ -4,12 +4,15 @@ import XCTest
 @testable import GateGlanceCore
 @testable import GateGlanceHelperCore
 
-/// Çalışan ad-hoc imzalı sahte istemci süreçleriyle `ClientPolicy` denetimi.
-/// Kullanıcının Developer ID kimliği hiçbir yerde kullanılmaz.
+/// `client.json` kararı ve cdhash sabitlemesinin neyi kapsadığı. Bağlantı kabul edilirken süreç ölçülmez: karar yalnız
+/// kayda ve kullanıcı numarasına bakar, asıl zorlama `setCodeSigningRequirement` ile her iletide denetim belirtecine göre
+/// yapılır. Burada ölçümler testin kendisinde (ad-hoc imzalı fikstürlerle) yapılır; kullanıcının Developer ID kimliği
+/// hiçbir yerde kullanılmaz.
 final class ClientPolicyTests: XCTestCase {
     var root: TestRoot!
     var started: [Process] = []
     let uid = UInt32(getuid())
+    let someHash = String(repeating: "ab", count: 20)
 
     override func setUpWithError() throws { root = try TestRoot() }
 
@@ -29,81 +32,96 @@ final class ClientPolicyTests: XCTestCase {
         return process
     }
 
-    private func cdhash(of url: URL) throws -> String {
-        var code: SecStaticCode?
-        XCTAssertEqual(SecStaticCodeCreateWithPath(url as CFURL, [], &code), errSecSuccess)
-        return try XCTUnwrap(code.flatMap { BundleSigning.cdhash(of: $0) })
+    private func pinned(to binary: URL) throws -> String {
+        let hash = try XCTUnwrap(TestSigning.cdhash(of: binary))
+        return try XCTUnwrap(SigningRequirement.requirement(identifier: Fixtures.clientIdentifier, teamID: nil, cdhash: hash))
     }
 
-    private func record(for binary: URL, build: Int, uid: UInt32? = nil) throws -> ClientPolicyRecord {
-        let requirement = try XCTUnwrap(SigningRequirement.requirement(identifier: Fixtures.clientIdentifier, teamID: nil, cdhash: cdhash(of: binary)))
-        return ClientPolicyRecord(requirement: requirement, uid: uid ?? self.uid, build: build)
-    }
+    // MARK: cdhash sabitlemesi neyi kapsar
 
-    /// Süreç imza açısından görünür olana kadar bekler ve kararı verir.
-    private func decision(_ process: Process, _ record: ClientPolicyRecord) async -> ClientDecision {
-        var result = ClientPolicy.evaluate(pid: process.processIdentifier, uid: uid, against: record)
-        _ = await eventually {
-            result = ClientPolicy.evaluate(pid: process.processIdentifier, uid: self.uid, against: record)
-            return result != .denied(.codeNotFound)
-        }
-        return result
-    }
-
-    func testSameBinaryIsAccepted() async throws {
+    func testPinnedRequirementCoversOnlyThatBinary() async throws {
         let fixtures = Fixtures.shared
-        let client = try start(fixtures.clientBuild5)
-        let result = await decision(client, try record(for: fixtures.clientBuild5, build: 5))
-        XCTAssertEqual(result, .allowed)
-    }
+        let requirement = try pinned(to: fixtures.clientBuild5)
+        XCTAssertTrue(TestSigning.binary(fixtures.clientBuild5, satisfies: requirement))
+        let genuine = try start(fixtures.clientBuild5)
+        let genuineVerdict = await TestSigning.eventualProcess(genuine.processIdentifier, satisfies: requirement)
+        XCTAssertEqual(genuineVerdict, true)
 
-    func testImpostorWithSameIdentifierIsRejectedByCdhash() async throws {
-        let fixtures = Fixtures.shared
+        // Aynı kimlikle imzalanmış sahte ikili cdhash yüzünden reddedilir; yalnız kimliğe bakan şart onu kabul ederdi.
         let impostor = try start(fixtures.clientImpostor)
-        let pinned = try record(for: fixtures.clientBuild5, build: 5)
-        let result = await decision(impostor, pinned)
-        XCTAssertEqual(result, .denied(.requirementFailed))
-
-        // Yalnız kimliğe bakan şart sahteyi kabul ederdi: cdhash sabitlemesinin nedeni bu.
-        let identifierOnly = ClientPolicyRecord(requirement: "identifier \"\(Fixtures.clientIdentifier)\"", uid: uid, build: 5)
-        let weak = await decision(impostor, identifierOnly)
-        XCTAssertEqual(weak, .allowed)
+        let impostorVerdict = await TestSigning.eventualProcess(impostor.processIdentifier, satisfies: requirement)
+        XCTAssertEqual(impostorVerdict, false)
+        let weak = await TestSigning.eventualProcess(impostor.processIdentifier, satisfies: "identifier \"\(Fixtures.clientIdentifier)\"")
+        XCTAssertEqual(weak, true, "cdhash sabitlemesinin nedeni: kimlik tek başına sahteyi geçirir")
     }
 
-    func testLowBuildNumberIsRejected() async throws {
+    /// Bağlantıda derleme numarası artık denetlenmiyor; güvenlik karşılığı yoktu: kayıtlı derlemenin cdhash'ine
+    /// sabitlenmiş şartı eski derleme (aynı kimlik, aynı imza türü) zaten sağlamaz. Derleme numarası eski sürümü
+    /// yalnız sürüm tanıtmada reddeder (`VersionRegistrar`, `RegistrarTests`).
+    func testOldBuildIsAlreadyRejectedByCdhash() async throws {
         let fixtures = Fixtures.shared
+        let registered = try pinned(to: fixtures.clientBuild5)
+        XCTAssertFalse(TestSigning.binary(fixtures.clientBuild2, satisfies: registered), "eski derleme diskte şartı sağlamamalı")
         let old = try start(fixtures.clientBuild2)
-        // Şart (cdhash) eski sürümle eşleşir; yine de kayıtlı derleme numarasından düşük olduğu için reddedilir.
-        let oldRecord = try record(for: fixtures.clientBuild2, build: 5)
-        let denied = await decision(old, oldRecord)
-        XCTAssertEqual(denied, .denied(.buildTooLow))
-        var sameBuild = oldRecord
-        sameBuild.build = 2
-        let allowed = await decision(old, sameBuild)
-        XCTAssertEqual(allowed, .allowed)
+        let verdict = await TestSigning.eventualProcess(old.processIdentifier, satisfies: registered)
+        XCTAssertEqual(verdict, false, "çalışan eski derleme şartı sağlamamalı")
 
-        let current = try start(fixtures.clientBuild5)
-        var strict = try record(for: fixtures.clientBuild5, build: 6)
-        let tooNew = await decision(current, strict)
-        XCTAssertEqual(tooNew, .denied(.buildTooLow))
-        strict.build = 4
-        let fine = await decision(current, strict)
-        XCTAssertEqual(fine, .allowed)
+        // Karar derleme numarasına bakmaz: kayıttaki sayı ne olursa olsun yalnız şart ve kullanıcı belirler.
+        for build in [0, 2, 5, Int.max] {
+            let record = ClientPolicyRecord(requirement: registered, uid: uid, build: build)
+            XCTAssertEqual(ClientPolicy.decide(record, effectiveUID: uid_t(uid)), .allowed, "build \(build)")
+        }
     }
 
-    func testUserMismatchIsRejected() async throws {
-        let fixtures = Fixtures.shared
-        let client = try start(fixtures.clientBuild5)
-        let result = await decision(client, try record(for: fixtures.clientBuild5, build: 5, uid: uid + 1))
-        XCTAssertEqual(result, .denied(.uidMismatch))
+    // MARK: Karar (süreç ölçmeden)
+
+    func testDecisionNeedsRecordValidPinnedRequirementAndSameUser() throws {
+        let canonical = try XCTUnwrap(SigningRequirement.requirement(identifier: Fixtures.clientIdentifier, teamID: nil, cdhash: someHash))
+        let withTeam = try XCTUnwrap(SigningRequirement.requirement(identifier: "com.smtbcn.gateglance", teamID: "ABCDE12345", cdhash: someHash))
+        XCTAssertEqual(ClientPolicy.decide(nil, effectiveUID: uid_t(uid)), .denied(.missingRecord))
+        XCTAssertEqual(ClientPolicy.decide(ClientPolicyRecord(requirement: canonical, uid: uid, build: 1), effectiveUID: uid_t(uid)), .allowed)
+        XCTAssertEqual(ClientPolicy.decide(ClientPolicyRecord(requirement: withTeam, uid: uid, build: 1), effectiveUID: uid_t(uid)), .allowed)
+        XCTAssertEqual(
+            ClientPolicy.decide(ClientPolicyRecord(requirement: canonical, uid: uid + 1, build: 1), effectiveUID: uid_t(uid)),
+            .denied(.uidMismatch)
+        )
     }
 
-    func testInvalidRequirementIsRejectedWithoutCrash() async throws {
-        let client = try start(Fixtures.shared.clientBuild5)
+    /// cdhash içermeyen ya da cdhash'i bağlaç dışında bırakan şart kabul edilmez: böyle bir şart aynı kimlikle
+    /// imzalanmış sahte ya da eski uygulamayı da geçirir.
+    func testRequirementWithoutPinnedCdhashIsRefused() {
+        let hash = someHash
+        let cases = [
+            "identifier \"\(Fixtures.clientIdentifier)\"",
+            "anchor apple",
+            "identifier \"com.smtbcn.gateglance\" and anchor apple generic and certificate leaf[subject.OU] = \"ABCDE12345\"",
+            "identifier \"x\" or cdhash H\"\(hash)\"",
+            "cdhash H\"\(hash)\" or anchor apple",
+            "(identifier \"x\" and cdhash H\"\(hash)\") or anchor apple",
+            "identifier \"x\" and cdhash H\"\(hash.uppercased())\"",
+            "identifier \"x\" and cdhash H\"\(hash)\" and anchor apple",
+            "cdhash H\"\(hash)\"",
+            "identifier \"x\" and  cdhash H\"\(hash)\"",
+        ]
+        for text in cases {
+            XCTAssertFalse(SigningRequirement.isPinned(text), text)
+            let record = ClientPolicyRecord(requirement: text, uid: uid, build: 0)
+            let decision = ClientPolicy.decide(record, effectiveUID: uid_t(uid))
+            XCTAssertNotEqual(decision, .allowed, text)
+        }
+        XCTAssertEqual(
+            ClientPolicy.decide(ClientPolicyRecord(requirement: "identifier \"x\"", uid: uid, build: 0), effectiveUID: uid_t(uid)),
+            .denied(.requirementNotPinned)
+        )
+        XCTAssertTrue(SigningRequirement.isPinned("identifier \"x\" and cdhash H\"\(hash)\""))
+    }
+
+    func testInvalidRequirementIsRefusedWithoutCrash() {
         for text in ["", "identifier", "((", "identifier \"x\" and", "cdhash H\"zz\"", "anchor apple generic and ??"] {
             XCTAssertFalse(SigningRequirement.isValid(text), text)
-            let result = ClientPolicy.evaluate(pid: client.processIdentifier, uid: uid, against: ClientPolicyRecord(requirement: text, uid: uid, build: 0))
-            XCTAssertEqual(result, .denied(.invalidRequirement), text)
+            XCTAssertFalse(SigningRequirement.isPinned(text), text)
+            let decision = ClientPolicy.decide(ClientPolicyRecord(requirement: text, uid: uid, build: 0), effectiveUID: uid_t(uid))
+            XCTAssertEqual(decision, .denied(.invalidRequirement), text)
         }
         XCTAssertFalse(SigningRequirement.isValid(String(repeating: "a", count: 5000)))
         XCTAssertTrue(SigningRequirement.isValid("identifier \"com.example.x\" and cdhash H\"\(String(repeating: "ab", count: 20))\""))
@@ -117,6 +135,16 @@ final class ClientPolicyTests: XCTestCase {
         let good = SigningRequirement.requirement(identifier: "com.smtbcn.gateglance", teamID: "ABCDE12345", cdhash: String(repeating: "AB", count: 20))
         XCTAssertEqual(good, "identifier \"com.smtbcn.gateglance\" and anchor apple generic and certificate leaf[subject.OU] = \"ABCDE12345\" and cdhash H\"\(String(repeating: "ab", count: 20))\"")
         XCTAssertTrue(SigningRequirement.isValid(good!))
+        XCTAssertTrue(SigningRequirement.isPinned(good!))
+    }
+
+    /// Kurulum betiğinin yazdığı biçim (scripts/yardimci-kur.sh, REQUIREMENT) sabitlenmiş sayılır.
+    func testInstallScriptRequirementFormatsArePinned() {
+        let hash = someHash
+        XCTAssertTrue(SigningRequirement.isPinned("identifier \"com.smtbcn.gateglance\" and cdhash H\"\(hash)\""))
+        XCTAssertTrue(SigningRequirement.isPinned(
+            "identifier \"com.smtbcn.gateglance\" and anchor apple generic and certificate leaf[subject.OU] = \"ABCDE12345\" and cdhash H\"\(hash)\""
+        ))
     }
 
     // MARK: Dosya

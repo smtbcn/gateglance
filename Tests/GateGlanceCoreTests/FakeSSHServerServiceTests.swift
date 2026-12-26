@@ -248,8 +248,8 @@ final class FakeSSHServerServiceTests: XCTestCase {
         XCTAssertEqual(approvals.asked.count, 2)
     }
 
-    /// `saveServer` ile kip ya da erişim değiştirmek de aynı onaydan geçer.
-    func testSaveServerCannotBypassModeOrAccessApproval() async throws {
+    /// `saveServer` ile kip değiştirmek de aynı onaydan geçer; yeni şifre vermek bunu kaldırmaz.
+    func testSaveServerCannotBypassModeApproval() async throws {
         let approvals = ApprovalRecorder(answer: false)
         let original = base { $0.hostKeys = [hostKey]; $0.accessEnabled = false }
         let service = try service(original, approvals: approvals)
@@ -257,17 +257,53 @@ final class FakeSSHServerServiceTests: XCTestCase {
         let passwordless = base { $0.hostKeys = [hostKey]; $0.accessEnabled = false; $0.mode = .passwordless }
         let modeError = await refusal { try await service.saveServer(passwordless, credentials: SSHCredentialChanges()) }
         XCTAssertEqual(modeError, .authorizationRequired)
-        let opened = base { $0.hostKeys = [hostKey]; $0.accessEnabled = true }
-        let accessError = await refusal { try await service.saveServer(opened, credentials: SSHCredentialChanges()) }
-        XCTAssertEqual(accessError, .authorizationRequired)
-        // Yeni şifre vermek kip ve erişim onayını kaldırmaz.
         let withSecret = await refusal {
             try await service.saveServer(passwordless, credentials: SSHCredentialChanges(password: .set(Secret("yeni-sifre"))))
         }
         XCTAssertEqual(withSecret, .authorizationRequired)
         let stored = await service.servers()
         XCTAssertEqual(stored.first?.server, original)
-        XCTAssertEqual(approvals.asked.count, 3)
+        XCTAssertEqual(approvals.asked.count, 2)
+    }
+
+    /// Var olan kayıtta erişimi yalnız `setAccess` değiştirir: pencere açıkken menüden kapatılan erişim, eski değeri
+    /// gönderen bir kayıtla yeniden açılmaz ve bunun için onay da sorulmaz; açıkken kaydetmek de kapatmaz.
+    func testSaveServerKeepsStoredAccess() async throws {
+        let approvals = ApprovalRecorder(answer: false)
+        let original = base { $0.hostKeys = [hostKey]; $0.accessEnabled = false }
+        let service = try service(original, approvals: approvals)
+
+        let staleWindow = base { $0.hostKeys = [hostKey]; $0.accessEnabled = true; $0.alias = "yeni-ad" }
+        try await service.saveServer(staleWindow, credentials: SSHCredentialChanges())
+        var stored = await service.servers()
+        XCTAssertEqual(stored.first?.server.alias, "yeni-ad")
+        XCTAssertEqual(stored.first?.server.accessEnabled, false, "kayıt erişimi açmamalı")
+        XCTAssertEqual(approvals.asked, [], "değişmeyen erişim için onay sorulmamalı")
+
+        approvals.set(true)
+        try await service.setAccess(id: id, enabled: true)
+        try await service.saveServer(base { $0.hostKeys = [hostKey]; $0.accessEnabled = false; $0.alias = "ucuncu" }, credentials: SSHCredentialChanges())
+        stored = await service.servers()
+        XCTAssertEqual(stored.first?.server.alias, "ucuncu")
+        XCTAssertEqual(stored.first?.server.accessEnabled, true, "kayıt erişimi kapatmamalı")
+    }
+
+    /// Yeni kayıtta verilen erişim değeri geçerlidir (açmak için önceki bir kapalı hâl yok, onay gerekmez).
+    func testNewRecordUsesGivenAccess() async throws {
+        let approvals = ApprovalRecorder(answer: false)
+        let service = FakeSSHServerService(seed: [], approve: { await approvals.approve($0) })
+        var closed = base { $0.accessEnabled = false }
+        closed.id = UUID()
+        closed.alias = "kapali"
+        var open = base()
+        open.id = UUID()
+        open.alias = "acik"
+        try await service.saveServer(closed, credentials: SSHCredentialChanges(password: .set(Secret("s"))))
+        try await service.saveServer(open, credentials: SSHCredentialChanges(password: .set(Secret("s"))))
+        let stored = await service.servers()
+        XCTAssertEqual(stored.first { $0.server.alias == "kapali" }?.server.accessEnabled, false)
+        XCTAssertEqual(stored.first { $0.server.alias == "acik" }?.server.accessEnabled, true)
+        XCTAssertEqual(approvals.asked, [])
     }
 
     func testChangesOutsidePolicyDoNotAsk() async throws {

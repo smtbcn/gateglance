@@ -37,6 +37,7 @@ struct ServerEditorView: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: Metrics.sectionSpacing + 4) {
             if let formError = model.formError { NoticeBox(kind: .error, text: formError) }
+            if let formNotice = model.formNotice { NoticeBox(kind: .warning, text: formNotice) }
             serverGroup
             modeGroup
             loginGroup
@@ -354,6 +355,7 @@ struct ServerEditorView: View {
                 if !model.isNew {
                     Button("Sil…") { model.confirmingDelete = true }
                         .buttonStyle(.action)
+                        .disabled(model.saving)
                 }
                 Spacer()
                 Button("Vazgeç") { model.close() }

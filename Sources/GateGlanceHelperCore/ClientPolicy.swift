@@ -8,7 +8,8 @@ public struct ClientPolicyRecord: Codable, Equatable, Sendable {
     public var requirement: String
     /// Çağırabilen kullanıcı numarası.
     public var uid: UInt32
-    /// Kayıtlı uygulama sürümünün derleme numarası; istemci bundan düşük olamaz.
+    /// Kayıtlı uygulama sürümünün derleme numarası. Yalnız sürüm tanıtmada eski derlemeyi reddetmek için kullanılır
+    /// (`VersionRegistrar`); bağlantı denetiminde kullanılmaz: şart cdhash içerdiği için eski derleme zaten reddedilir.
     public var build: Int
 
     public init(requirement: String, uid: UInt32, build: Int) {
@@ -24,10 +25,11 @@ public enum ClientDecision: Equatable, Sendable {
 }
 
 public enum ClientDenial: Equatable, Sendable {
+    /// `client.json` yok, bozuk ya da izinleri yanlış.
+    case missingRecord
     case invalidRequirement
-    case codeNotFound
-    case requirementFailed
-    case buildTooLow
+    /// Şart tek bir derlemenin cdhash'ine sabitlenmemiş.
+    case requirementNotPinned
     case uidMismatch
 }
 
@@ -45,26 +47,15 @@ public enum ClientPolicy {
         try FileSecurity.writeAtomically(try encoder.encode(record), to: url)
     }
 
-    /// Çalışan süreci (pid) kayıtlı şarta ve derleme numarasına karşı denetler. Canlı XPC bağlantısı ayrıca
-    /// `setCodeSigningRequirement` ile (denetim jetonuna bağlı) zorlanır; bu işlev aynı şartı süreç üzerinde ölçer.
-    public static func evaluate(pid: Int32, uid: UInt32, against record: ClientPolicyRecord) -> ClientDecision {
-        guard record.uid == uid else { return .denied(.uidMismatch) }
-        var requirement: SecRequirement?
-        guard SecRequirementCreateWithString(record.requirement as CFString, [], &requirement) == errSecSuccess,
-              let requirement else { return .denied(.invalidRequirement) }
-
-        var guest: SecCode?
-        let attributes = [kSecGuestAttributePid: Int(pid)] as CFDictionary
-        guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &guest) == errSecSuccess, let guest else {
-            return .denied(.codeNotFound)
-        }
-        guard SecCodeCheckValidity(guest, [], requirement) == errSecSuccess else { return .denied(.requirementFailed) }
-
-        var staticCode: SecStaticCode?
-        guard SecCodeCopyStaticCode(guest, [], &staticCode) == errSecSuccess, let staticCode,
-              let build = BundleSigning.build(of: staticCode), build >= record.build else {
-            return .denied(.buildTooLow)
-        }
+    /// Bağlantının kabul kararı: kayıt var, şart geçerli ve cdhash'e sabitlenmiş, bağlanan kullanıcı kayıttaki.
+    /// Süreç ölçülmez (pid, diskteki kod, derleme numarası): istemcinin kodu iletinin denetim belirtecine bağlı
+    /// `setCodeSigningRequirement` ile denetlenir. Pid ile ölçüm hem yarışa açıktı hem de ikilisinin yerine FIFO konan
+    /// bir süreç `SecCodeCopyGuestWithAttributes`'ı sonsuza dek bekletip sırayla çalışan kabul yolunu kilitliyordu.
+    public static func decide(_ record: ClientPolicyRecord?, effectiveUID: uid_t) -> ClientDecision {
+        guard let record else { return .denied(.missingRecord) }
+        guard SigningRequirement.isValid(record.requirement) else { return .denied(.invalidRequirement) }
+        guard SigningRequirement.isPinned(record.requirement) else { return .denied(.requirementNotPinned) }
+        guard record.uid == UInt32(effectiveUID) else { return .denied(.uidMismatch) }
         return .allowed
     }
 }
@@ -74,9 +65,8 @@ public protocol ConnectionPolicy: Sendable {
     func prepare(_ connection: NSXPCConnection) -> Bool
 }
 
-/// Her bağlantıda `client.json` yeniden okunur: dosya yok/bozuksa herkes reddedilir. Şart önce
-/// `SecRequirementCreateWithString` ile doğrulanır (geçersiz metin `setCodeSigningRequirement`'ta istisna fırlatır),
-/// sonra kullanıcı numarası ve derleme numarası denetlenir ve şart bağlantıya yazılır.
+/// Her bağlantıda `client.json` yeniden okunur: dosya yok/bozuksa herkes reddedilir. Karar `ClientPolicy.decide` ile
+/// verilir (geçerli metin: `setCodeSigningRequirement` geçersiz metinde istisna fırlatır), sonra şart bağlantıya yazılır.
 public struct ClientPolicyEnforcer: ConnectionPolicy {
     private let file: URL
     private let owner: uid_t
@@ -87,12 +77,9 @@ public struct ClientPolicyEnforcer: ConnectionPolicy {
     }
 
     public func prepare(_ connection: NSXPCConnection) -> Bool {
-        guard let record = ClientPolicy.load(from: file, owner: owner),
-              SigningRequirement.isValid(record.requirement),
-              connection.effectiveUserIdentifier == record.uid,
-              ClientPolicy.evaluate(pid: connection.processIdentifier, uid: UInt32(connection.effectiveUserIdentifier), against: record) == .allowed
-        else { return false }
-        // Asıl zorlama: şart bağlantıya yazılır ve her mesajda denetim jetonuna göre doğrulanır (pid yarışı yok).
+        let record = ClientPolicy.load(from: file, owner: owner)
+        guard ClientPolicy.decide(record, effectiveUID: connection.effectiveUserIdentifier) == .allowed, let record else { return false }
+        // Zorlama: şart bağlantıya yazılır ve her iletide denetim belirtecine göre doğrulanır (pid yarışı yok).
         connection.setCodeSigningRequirement(record.requirement)
         return true
     }

@@ -106,6 +106,15 @@ public enum SSHServerRules {
         return "\(server.username)@\(host):\(server.port)"
     }
 
+    /// Kaydedilecek hâl: var olan kayıtta erişim alanı kayıttan gelir (yalnız `setAccess` değiştirir), yeni kayıtta
+    /// verilen değer geçerlidir. Pencere açıkken menüden kapatılan erişim, eski değeri taşıyan kayıtla açılmasın.
+    public static func applyingStoredAccess(_ server: SSHServer, stored: SSHServer?) -> SSHServer {
+        guard let stored else { return server }
+        var merged = server
+        merged.accessEnabled = stored.accessEnabled
+        return merged
+    }
+
     /// `loginSecret` yalnız Şifresiz, erişimi açık ve sunucu anahtarı onaylı sunucuya yanıt verir.
     public static func allowsLoginSecret(_ server: SSHServer) -> Bool {
         server.mode == .passwordless && server.accessEnabled && !server.hostKeys.isEmpty

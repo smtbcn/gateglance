@@ -26,6 +26,25 @@ private final class ToggleProvider: KeyProvider, @unchecked Sendable {
     }
 }
 
+/// Kayıt üretir ama kaydı geri açamaz (Secure Enclave anahtarı üretilip sonra kullanılamıyormuş gibi).
+private struct CreateOnlyProvider: KeyProvider {
+    let kind = KeyKind.secureEnclave
+    func create() throws -> (key: SymmetricKey, record: KeyRecord) {
+        let key = SymmetricKey(size: .bits256)
+        return (key, KeyRecord(kind: .secureEnclave, fileKey: nil, wrapped: nil))
+    }
+    func load(_ record: KeyRecord) throws -> SymmetricKey { throw KeyError.secureEnclaveFailed }
+}
+
+/// Kaydı açar ama başka bir anahtar verir.
+private struct MismatchProvider: KeyProvider {
+    let kind = KeyKind.secureEnclave
+    func create() throws -> (key: SymmetricKey, record: KeyRecord) {
+        (SymmetricKey(size: .bits256), KeyRecord(kind: .secureEnclave, fileKey: Data(count: 32), wrapped: nil))
+    }
+    func load(_ record: KeyRecord) throws -> SymmetricKey { SymmetricKey(data: record.fileKey ?? Data(count: 32)) }
+}
+
 final class KeyManagerTests: XCTestCase {
     var root: TestRoot!
 
@@ -72,6 +91,24 @@ final class KeyManagerTests: XCTestCase {
             XCTAssertEqual($0 as? KeyError, .secureEnclaveFailed)
         }
         XCTAssertEqual(try Data(contentsOf: root.paths.keyFile), before, "anahtar dosyası değişmemeli")
+    }
+
+    /// Yeni kayıt yazılmadan önce geri açılıp karşılaştırılır: açılamayan ya da başka anahtar veren kayıt yazılmaz,
+    /// sıradaki sağlayıcıya (dosya) düşülür. Yazılsaydı kasa kalıcı olarak kilitlenirdi (seçim sonradan değişmez).
+    func testRecordThatCannotBeReopenedIsNeverWritten() throws {
+        for (name, broken) in [("açılamıyor", CreateOnlyProvider() as KeyProvider), ("başka anahtar", MismatchProvider())] {
+            unlink(root.paths.keyFile.path)
+            let key = try manager([broken, FileKeyProvider()]).loadOrCreateKey()
+            let record = try JSONDecoder().decode(KeyRecord.self, from: Data(contentsOf: root.paths.keyFile))
+            XCTAssertEqual(record.kind, .file, name)
+            let reopened = try manager([broken, FileKeyProvider()]).loadKey()
+            XCTAssertEqual(reopened.withUnsafeBytes { Data($0) }, key.withUnsafeBytes { Data($0) }, name)
+        }
+    }
+
+    func testNoRecordIsWrittenWhenEveryProviderFailsTheCheck() throws {
+        XCTAssertThrowsError(try manager([CreateOnlyProvider(), MismatchProvider()]).loadOrCreateKey())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.paths.keyFile.path), "doğrulanamayan anahtar yazılmamalı")
     }
 
     func testRecordedKindWithoutMatchingProviderFails() throws {

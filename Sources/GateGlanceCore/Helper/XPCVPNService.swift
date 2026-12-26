@@ -42,25 +42,9 @@ final class ClientReceiver: NSObject, HelperClientXPC {
     }
 }
 
-/// Bir sürekliliğin yalnız bir kez sürdürülmesini sağlar.
-private final class OnceContinuation: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<Data, Error>?
-
-    init(_ continuation: CheckedContinuation<Data, Error>) { self.continuation = continuation }
-
-    func resume(_ result: Result<Data, Error>) {
-        lock.lock()
-        let pending = continuation
-        continuation = nil
-        lock.unlock()
-        pending?.resume(with: result)
-    }
-}
-
 /// Yardımcıyla XPC üzerinden konuşan hizmet. VPN şifresi yalnız `save` ile gider ve hiçbir yanıtta dönmez.
 /// Aynı bağlantı `SSHServerService` çağrılarını da taşır (`XPCSSHServerService.swift`); yanıtında sır olan tek
-/// çağrı `loginSecret`tir.
+/// çağrı `loginSecret`tir. Her çağrının süresi sınırlıdır (`HelperCallTimeouts`): yanıt gelmezse `helperUnavailable`.
 public final class XPCVPNService: VPNService, @unchecked Sendable {
     public let isSimulated = false
 
@@ -70,15 +54,18 @@ public final class XPCVPNService: VPNService, @unchecked Sendable {
     private let makeConnection: @Sendable () -> NSXPCConnection?
     private let hub = StatusHub()
     let authorizationProvider: @Sendable () async -> Data?
+    let timeouts: HelperCallTimeouts
 
     /// `makeConnection` her çağrıda yeni oluşturulmuş bir bağlantı vermelidir; arayüzler burada kurulur ve bağlantı
     /// sürdürülür. Yeniden bağlanmada eski bağlantı kapatılır, fabrikadan yenisi alınır.
     public init(
         makeConnection: @escaping @Sendable () -> NSXPCConnection?,
-        authorizationProvider: @escaping @Sendable () async -> Data? = { nil }
+        authorizationProvider: @escaping @Sendable () async -> Data? = { nil },
+        timeouts: HelperCallTimeouts = .standard
     ) {
         self.makeConnection = makeConnection
         self.authorizationProvider = authorizationProvider
+        self.timeouts = timeouts
         connection = install(makeConnection())
     }
 
@@ -169,9 +156,11 @@ public final class XPCVPNService: VPNService, @unchecked Sendable {
 
     private func send(_ profile: VPNProfile, password: Secret?, authorization: Data?) async throws {
         guard let profileData = try? JSONEncoder().encode(profile) else { throw VPNServiceError.helperUnavailable }
-        // Şifre XPC için bir Data'ya kopyalanır; kopya gönderimden sonra serbest bırakılır.
-        let passwordData = password.map { secret in secret.withUnsafeBytes { Data($0) } }
-        let _: Empty = try await call {
+        // Şifre `Secret.wipingCopy()` ile gider (SSH sırları gibi): XPC iletiyi kodladıktan sonra kopya bırakılınca sıfırlanır.
+        let passwordData = password?.wipingCopy()
+        // Dış biçimli istekte yardımcı onay penceresini bekleyebilir: uzun ama sonlu süre.
+        let timeout = authorization == nil ? timeouts.ordinary : timeouts.approval
+        let _: Empty = try await call(timeout: timeout) {
             $0.saveProfile(profileData, password: passwordData, authorization: authorization, reply: $1)
         }
     }
@@ -231,10 +220,11 @@ public final class XPCVPNService: VPNService, @unchecked Sendable {
     }
 
     private func call<V: Codable & Sendable>(
-        _ body: @escaping (HelperXPC, @escaping (Data) -> Void) -> Void
+        timeout: Duration? = nil, _ body: @escaping (HelperXPC, @escaping (Data) -> Void) -> Void
     ) async throws -> V {
+        let limit = timeout ?? timeouts.ordinary
         let data: Data = try await withCheckedThrowingContinuation { continuation in
-            let once = OnceContinuation(continuation)
+            let once = TimedResume<Data>(continuation)
             guard let connection = currentConnection else {
                 once.resume(.failure(VPNServiceError.helperUnavailable))
                 return
@@ -246,6 +236,7 @@ public final class XPCVPNService: VPNService, @unchecked Sendable {
                 once.resume(.failure(VPNServiceError.helperUnavailable))
                 return
             }
+            once.expire(after: limit, with: VPNServiceError.helperUnavailable)
             body(remote) { once.resume(.success($0)) }
         }
         return try Reply<V>.decode(data)

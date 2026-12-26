@@ -18,6 +18,31 @@ public enum SigningRequirement {
         return "\"\(value)\""
     }
 
+    /// Şart tek bir derlemeye sabitlenmiş mi: metin, `requirement(identifier:teamID:cdhash:)`'ın cdhash'li olarak
+    /// ürettiği biçimle birebir aynı olmalı (`identifier "…" [and anchor apple generic and certificate leaf[subject.OU] =
+    /// "…"] and cdhash H"<40 küçük onaltılık>"`). cdhash'i "veya" ile, parantezle ya da ek koşulla bırakan, büyük harfli
+    /// ya da kimliksiz şart sabitlenmiş sayılmaz.
+    public static func isPinned(_ text: String) -> Bool {
+        let cdhashPrefix = " and cdhash H\""
+        guard isValid(text), text.hasPrefix("identifier \""), text.hasSuffix("\""),
+              let marker = text.range(of: cdhashPrefix, options: .backwards) else { return false }
+        let cdhash = String(text[marker.upperBound..<text.index(before: text.endIndex)])
+        let head = String(text[..<marker.lowerBound])
+        let teamPrefix = " and anchor apple generic and certificate leaf[subject.OU] = \""
+        var identifierPart = head
+        var teamID: String?
+        if let team = head.range(of: teamPrefix, options: .backwards), head.hasSuffix("\"") {
+            teamID = String(head[team.upperBound..<head.index(before: head.endIndex)])
+            identifierPart = String(head[..<team.lowerBound])
+        }
+        guard identifierPart.hasPrefix("identifier \""), identifierPart.hasSuffix("\""), identifierPart.count > "identifier \"\"".count else {
+            return false
+        }
+        let identifier = String(identifierPart.dropFirst("identifier \"".count).dropLast())
+        guard cdhash == cdhash.lowercased() else { return false }
+        return requirement(identifier: identifier, teamID: teamID, cdhash: cdhash) == text
+    }
+
     /// `identifier "<kimlik>"` ve varsa ekip, varsa cdhash. Ekip kimliği 10 karakterlik harf-rakamdır.
     public static func requirement(identifier: String, teamID: String?, cdhash: String?) -> String? {
         guard let id = quoted(identifier) else { return nil }

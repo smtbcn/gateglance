@@ -354,4 +354,50 @@ final class SSHPresentationTests: XCTestCase {
         let password = SSHFormChecks.errors(mode: .passwordless, hasHostKeys: true, canLogIn: false, authKind: .password, portValid: true)
         XCTAssertEqual(Set(password.keys), [.password])
     }
+
+    // MARK: Pencere açıkken değişen kip
+
+    /// Kullanıcı kipe dokunmadıysa ve kayıtlı kip pencere açıldığından beri değiştiyse form kayıtlı kipe çekilir ve
+    /// kullanıcıya söylenir; böylece kayıt eski kipi geri yazmaz (ör. menüden Şifreli yapılan sunucu Şifresiz'e dönmez).
+    func testModeChangedSinceOpeningRefreshesForm() {
+        let refresh = SSHPresentation.modeRefresh(opened: .passwordless, stored: .prompt, edited: .passwordless)
+        XCTAssertEqual(refresh?.mode, .prompt)
+        XCTAssertEqual(refresh?.notice.contains("Şifreli"), true, refresh?.notice ?? "")
+        let other = SSHPresentation.modeRefresh(opened: .prompt, stored: .passwordless, edited: .prompt)
+        XCTAssertEqual(other?.mode, .passwordless)
+        XCTAssertEqual(other?.notice.contains("Şifresiz"), true, other?.notice ?? "")
+    }
+
+    func testModeRefreshLeavesFormAloneOtherwise() {
+        // Kayıt değişmedi.
+        XCTAssertNil(SSHPresentation.modeRefresh(opened: .prompt, stored: .prompt, edited: .prompt))
+        XCTAssertNil(SSHPresentation.modeRefresh(opened: .prompt, stored: .prompt, edited: .passwordless))
+        // Kullanıcı kipi kendisi değiştirdi: seçimi geçerli (gerekirse yardımcı onay sorar).
+        XCTAssertNil(SSHPresentation.modeRefresh(opened: .prompt, stored: .passwordless, edited: .passwordless))
+        XCTAssertNil(SSHPresentation.modeRefresh(opened: .passwordless, stored: .prompt, edited: .prompt))
+        // Yeni kayıt ya da kayıt silindi: yenilenecek bir şey yok.
+        XCTAssertNil(SSHPresentation.modeRefresh(opened: .prompt, stored: nil, edited: .prompt))
+    }
+
+    // MARK: Erişim alanı
+
+    /// Var olan kayıtta erişimi yalnız `setAccess` değiştirir; yeni kayıtta verilen değer geçerlidir.
+    func testSavedServerKeepsStoredAccess() {
+        let stored = SSHServer(alias: "eski", host: "eski.example.com", username: "deneme", mode: .prompt, accessEnabled: false)
+        var incoming = stored
+        incoming.alias = "yeni"
+        incoming.accessEnabled = true
+        let merged = SSHServerRules.applyingStoredAccess(incoming, stored: stored)
+        XCTAssertEqual(merged.alias, "yeni")
+        XCTAssertFalse(merged.accessEnabled)
+
+        var openStored = stored
+        openStored.accessEnabled = true
+        incoming.accessEnabled = false
+        XCTAssertTrue(SSHServerRules.applyingStoredAccess(incoming, stored: openStored).accessEnabled)
+
+        XCTAssertFalse(SSHServerRules.applyingStoredAccess(incoming, stored: nil).accessEnabled)
+        incoming.accessEnabled = true
+        XCTAssertTrue(SSHServerRules.applyingStoredAccess(incoming, stored: nil).accessEnabled)
+    }
 }

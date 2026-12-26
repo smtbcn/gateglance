@@ -17,7 +17,6 @@
 # Seçenekler:
 #   --evet                     Onay sorusunu atlar.
 #   --uygulama <yol>           Kurulacak GateGlance.app (varsayılan: <depo>/dist/GateGlance.app).
-#   --acik-tunelle-guncelle    Yardımcı bir VPN tüneli tutarken de güncellemeye izin verir.
 #   --eski-surume-izin         Kayıtlı derleme numarasından düşük bir uygulamanın kurulmasına izin verir.
 #   --deneme-koku <dizin>      sudo'suz deneme: her şeyi o dizinin altına kurar; launchctl, authorizationdb ve
 #                              chown adımlarını yalnız yazdırır. root olarak çalıştırılırsa reddedilir.
@@ -62,7 +61,6 @@ readonly SERVICE_SETTLE_L=3       # ilk görülen pid'in bu kadar saniye sonra h
 ROOT=""                 # üretimde boş; denemede sahte kök
 DENEME=0
 ASSUME_YES=0
-OPEN_TUNNEL_OK=0
 OLD_BUILD_OK=0
 APP_SRC=""
 BREW_DIR_ARG=""
@@ -99,7 +97,6 @@ usage() { "$SED" -n '2,/^set -euo/p' "$0" | "$SED" '$d; s/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --evet) ASSUME_YES=1 ;;
-        --acik-tunelle-guncelle) OPEN_TUNNEL_OK=1 ;;
         --eski-surume-izin) OLD_BUILD_OK=1 ;;
         --uygulama) [ $# -ge 2 ] || usage_die "--uygulama bir yol ister."; APP_SRC="$2"; shift ;;
         --deneme-koku) [ $# -ge 2 ] || usage_die "--deneme-koku bir dizin ister."; ROOT="$2"; DENEME=1; shift ;;
@@ -483,16 +480,18 @@ FORTI_REAL="$(resolve "$FORTI_SRC")"
 BREW_PREFIX="$(dirname "$(dirname "$FORTI_SRC")")"
 BREW_PREFIX_REAL="$(resolve "$BREW_PREFIX")"
 
-# Tünel denetimi (hiçbir şey değiştirilmeden önce)
+# Tünel denetimi (hiçbir şey değiştirilmeden önce). Yardımcının kendi tüneli açıkken güncelleme her zaman reddedilir:
+# araç klasörü yenisiyle değişince tünelin yolu yeni kopyayla eşleşmez, yeni yardımcı tüneli sahiplenmez ve tünel
+# uygulamadan kapatılamaz. Onay beklenirken açılan tünel için servis durdurulmadan hemen önce yeniden bakılır.
+refuse_own_tunnel() { # <giriş cümlesi>
+    note "$1 (pid: $OWN_TUNNELS)."
+    note "Güncellemede araç klasörü değişir; yeni yardımcı bu tüneli sahiplenemez ve tünel uygulamadan kapatılamaz."
+    note "Önce GateGlance'ten VPN'i kapatın, sonra betiği yeniden çalıştırın."
+}
 detect_tunnels
 if [ -n "$OWN_TUNNELS" ]; then
-    if [ "$OPEN_TUNNEL_OK" -eq 0 ]; then
-        note "Yardımcı şu anda açık bir VPN tüneli tutuyor (pid: $OWN_TUNNELS)."
-        note "Önce GateGlance'ten VPN'i kapatın, sonra betiği yeniden çalıştırın."
-        note "Tünel açıkken bilerek güncellemek isterseniz: --acik-tunelle-guncelle (yardımcı yeniden başlar, tünel sürer)."
-        exit 1
-    fi
-    note "Uyarı: tünel açıkken güncelleniyor (pid: $OWN_TUNNELS). Yardımcı yeniden başlayınca tüneli sahiplenmesi beklenir."
+    refuse_own_tunnel "Yardımcı şu anda açık bir VPN tüneli tutuyor"
+    exit 1
 fi
 if [ -n "$EXT_TUNNELS" ] || [ "$EXT_UNKNOWN" -gt 0 ]; then
     say "Bilgi: GateGlance dışında açılmış openfortivpn süreci var; ona dokunulmuyor, kurulum sürüyor."
@@ -641,6 +640,11 @@ fi
 CA_SHA="$(sha256 "$TOOLS/cert.pem")"
 "$MKDIR" "$TOOLS/ossl-modules"
 "$CHMOD" 755 "$TOOLS/ossl-modules"
+# Boş sertifika klasörü. openfortivpn varsayılan CA yollarını her zaman yükler; kopyalanan libcrypto'nun derlemeye
+# gömülü klasörü ($BREW_PREFIX/etc/openssl@3/certs) kullanıcının yazabildiği bir yerdir. Yardımcı bu boş klasörü
+# SSL_CERT_DIR olarak verir; böylece yalnız cert.pem güvenilir.
+"$MKDIR" "$TOOLS/certs"
+"$CHMOD" 755 "$TOOLS/certs"
 
 # Yardımcı ikilisi doğrulanmış kopyadan gelir; imzası değiştirilmez.
 "$CP" "$STAGE_HELPER" "$TOOLS/gateglance-helper"
@@ -759,6 +763,7 @@ fi
 say "               sürüm onaydan sonra denetlenir: kopya kullanıcı $USER_UID olarak çalışır (root değil); en az $MIN_FORTI"
 if [ -n "$LIB_REPORT" ]; then printf '%s' "$LIB_REPORT" | "$SED" 's/^/             /'; fi
 say "               CA paketi: $CA_SOURCE, SHA-256 $CA_SHA"
+say "               boş sertifika klasörü: certs (Homebrew'un kullanıcı yazabilir klasörü kullanılmaz)"
 say "               yardımcı ikilisi uygulamadan alınır, imzası değişmez"
 say "  Kayıt      : $SUPPORT_DIR_L/client.json (yalnız bu derlemenin cdhash'i yardımcıyı çağırabilir)"
 say "  Servis     : $PLIST_L (LaunchDaemon, root olarak çalışır)"
@@ -841,6 +846,14 @@ else
     "$CHMOD" 700 "$SUPPORT_DIR"
 fi
 
+# Onay beklenirken tünel açılmış olabilir: servis durdurulmadan hemen önce yeniden bakılır. Bu noktaya kadar yalnız
+# destek klasörü yaratılmış olabilir; geri alma onu siler, servise dokunmaz (J_SERVICE_WAS_LOADED henüz 0).
+detect_tunnels
+if [ -n "$OWN_TUNNELS" ]; then
+    refuse_own_tunnel "Onay beklenirken yardımcı bir VPN tüneli açtı"
+    die "Kurulum durduruldu, hiçbir şey değişmedi."
+fi
+
 # Yedekler (hepsi root'a ait hazırlık alanında)
 if service_loaded; then J_SERVICE_WAS_LOADED=1; fi
 if [ -f "$CLIENT_JSON" ]; then "$CP" -p "$CLIENT_JSON" "$STAGE/yedek/client.json"; J_CLIENT_OLD=1; fi
@@ -852,6 +865,13 @@ if [ "$J_SERVICE_WAS_LOADED" -eq 1 ]; then
     lc bootout "system/$LABEL" || note "Uyarı: bootout hata verdi (servis zaten durmuş olabilir)."
     J_BOOTED_OUT=1
     wait_unloaded || die "Eski servis 15 sn içinde durmadı."
+    # Son bakış: durdurmayla önceki bakış arasında açılan tünel. Yardımcı artık durduğu için yeni tünel açılamaz;
+    # varsa geri alma eski servisi yeniden başlatır ve eski yardımcı tüneli aynı yoldan sahiplenir.
+    detect_tunnels
+    if [ -n "$OWN_TUNNELS" ]; then
+        refuse_own_tunnel "Servis durdurulurken yardımcının bir VPN tüneli açıktı"
+        die "Kurulum durduruldu; eski servis yeniden başlatılıyor."
+    fi
 fi
 
 say "Araçlar yerleştiriliyor..."

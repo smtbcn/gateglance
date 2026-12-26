@@ -18,7 +18,10 @@ extension HelperService: SSHServerService {
 
     /// `authorization`: uygulamanın verdiği onay dış biçimi; yalnız onay gereken değişiklikte kullanılır.
     public func saveServer(_ server: SSHServer, credentials: SSHCredentialChanges, authorization: Data?) async throws {
-        try await writeServer(id: server.id, changes: credentials, authorization: authorization) { _ in server }
+        // Erişimi yalnız `setAccess` değiştirir; var olan kayıtta kayıtlı değer korunur (beklerken değişse de güncel kayıttan).
+        try await writeServer(id: server.id, changes: credentials, authorization: authorization) { current in
+            SSHServerRules.applyingStoredAccess(server, stored: current)
+        }
     }
 
     public func deleteServer(id: UUID) throws {

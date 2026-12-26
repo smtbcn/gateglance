@@ -174,9 +174,8 @@ final class SSHXPCTests: XCTestCase {
         let calls: [(String, () async throws -> Void)] = [
             ("kip", { try await approving.setMode(id: server.id, mode: .passwordless) }),
             ("erişim", {
-                var closed = server
-                closed.accessEnabled = false
-                try await approving.saveServer(closed, credentials: SSHCredentialChanges())
+                // Erişimi kapatmak onay istemez; açmak ister.
+                try await approving.setAccess(id: server.id, enabled: false)
                 try await approving.setAccess(id: server.id, enabled: true)
             }),
             ("hedef", {
@@ -224,7 +223,7 @@ final class SSHXPCTests: XCTestCase {
         let changes = try JSONEncoder().encode(WireCredentialChanges(password: .set, privateKey: .set, passphrase: .set))
 
         var envelopes: [Data] = []
-        envelopes.append(await raw({ $0.saveProfile(try! JSONEncoder().encode(profile), password: Data(self.vpnPassword.utf8), authorization: nil, reply: $1) }, on: proxy))
+        envelopes.append(await raw({ $0.saveProfile(try! JSONEncoder().encode(profile), password: Data(self.vpnPassword.utf8) as NSData, authorization: nil, reply: $1) }, on: proxy))
         envelopes.append(await raw({
             $0.saveServer(serverJSON, changes: changes, password: Secret(self.serverPassword).wipingCopy(),
                           privateKey: Secret(self.privateKey).wipingCopy(), passphrase: Secret(self.passphrase).wipingCopy(),
@@ -310,10 +309,8 @@ final class SSHXPCTests: XCTestCase {
     func testImpostorClientCannotReachLoginSecret() async throws {
         try await fixture.service.saveServer(passwordlessServer(), credentials: SSHCredentialChanges(password: .set(Secret(serverPassword))))
         let id = try await fixture.service.servers()[0].id
-        try ClientPolicy.write(
-            ClientPolicyRecord(requirement: "identifier \"com.example.kimse\"", uid: UInt32(getuid()), build: 0),
-            to: fixture.root.paths.clientPolicyFile
-        )
+        let other = try XCTUnwrap(SigningRequirement.requirement(identifier: "com.example.kimse", teamID: nil, cdhash: String(repeating: "ab", count: 20)))
+        try ClientPolicy.write(ClientPolicyRecord(requirement: other, uid: UInt32(getuid()), build: 0), to: fixture.root.paths.clientPolicyFile)
         let listener = listen(policy: ClientPolicyEnforcer(file: fixture.root.paths.clientPolicyFile, owner: geteuid()))
         let impostor = client(listener)
         let secretError = await sshRefusal { _ = try await impostor.loginSecret(id: id) }

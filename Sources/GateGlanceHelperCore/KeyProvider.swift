@@ -157,13 +157,17 @@ public struct KeyManager: Sendable {
         return try provider.load(record)
     }
 
-    /// Yoksa oluşturur. Anahtar dosyası varsa asla yenisini yazmaz.
+    /// Yoksa oluşturur. Anahtar dosyası varsa asla yenisini yazmaz. Yeni kayıt yazılmadan önce aynı sağlayıcıyla geri
+    /// açılır ve anahtar karşılaştırılır: açılamayan (ör. Secure Enclave anahtarı üretilip sonra kullanılamayan) ya da
+    /// başka anahtar veren kayıt yazılmaz, sıradaki sağlayıcı denenir. Yazılsaydı seçim sonradan değişmediği için kasa
+    /// kalıcı olarak kilitlenirdi.
     public func loadOrCreateKey() throws -> SymmetricKey {
         if exists { return try loadKey() }
         var lastError: Error = KeyError.providerUnavailable(.file)
         for provider in providers {
             do {
                 let created = try provider.create()
+                guard try provider.load(created.record) == created.key else { throw KeyError.corrupt }
                 let data = try JSONEncoder().encode(created.record)
                 // Aynı anda ikinci oluşturma, var olan dosyanın üzerine yazamaz.
                 guard !exists else { return try loadKey() }

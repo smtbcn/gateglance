@@ -14,6 +14,7 @@ final class ProfileEditorModel: ObservableObject {
     @Published var errors: [ProfileField: String] = [:]
     @Published var formError: String?
     @Published var confirmingDelete = false
+    @Published private(set) var saving = false
 
     var close: () -> Void = {}
 
@@ -47,10 +48,14 @@ final class ProfileEditorModel: ObservableObject {
     }
 
     func save() {
+        guard !saving else { return }
         formError = nil
         guard let profile = validate() else { return }
         let newPassword: Secret? = password.isEmpty ? nil : Secret(password)
+        // İstek sürerken ikinci kayıt ya da silme gönderilmez (onay penceresi beklerken de).
+        saving = true
         Task {
+            defer { saving = false }
             do {
                 try await vpn.save(profile, password: newPassword)
                 clearSecrets()
@@ -68,7 +73,11 @@ final class ProfileEditorModel: ObservableObject {
     }
 
     func delete() {
+        guard !saving else { return }
+        saving = true
+        formError = nil
         Task {
+            defer { saving = false }
             do {
                 try await vpn.delete(id)
                 clearSecrets()
@@ -167,6 +176,7 @@ struct ProfileEditorView: View {
                 if !model.isNew {
                     Button("Sil…") { model.confirmingDelete = true }
                         .buttonStyle(.action)
+                        .disabled(model.saving)
                 }
                 Spacer()
                 Button("Vazgeç") { model.close() }
@@ -175,6 +185,7 @@ struct ProfileEditorView: View {
                 Button("Kaydet") { model.save() }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.actionProminent)
+                    .disabled(model.saving)
             }
             .padding(.top, 4)
         }

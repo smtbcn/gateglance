@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import Security
 import XCTest
 @testable import GateGlanceCore
 @testable import GateGlanceHelperCore
@@ -491,4 +492,61 @@ extension TunnelTimings {
 
 func sampleProfile(id: UUID = UUID(), certs: [String] = [], username: String = "deneme") -> VPNProfile {
     VPNProfile(id: id, name: "Deneme", host: "vpn.example.com", username: username, trustedCerts: certs)
+}
+
+// MARK: İmza ölçümü (yalnız testler)
+
+/// Yardımcı bağlantı kabul ederken süreç ölçmez (`ClientPolicyEnforcer`); testler aynı şartın bir ikiliyi ya da çalışan
+/// süreci kapsayıp kapsamadığını burada ölçer.
+enum TestSigning {
+    static func staticCode(_ url: URL) -> SecStaticCode? {
+        var code: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess else { return nil }
+        return code
+    }
+
+    static func cdhash(of url: URL) -> String? { staticCode(url).flatMap { BundleSigning.cdhash(of: $0) } }
+
+    /// İkili (diskte) şartı sağlıyor mu.
+    static func binary(_ url: URL, satisfies text: String) -> Bool {
+        var requirement: SecRequirement?
+        guard let code = staticCode(url), SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess,
+              let requirement else { return false }
+        return SecStaticCodeCheckValidity(code, [], requirement) == errSecSuccess
+    }
+
+    /// Çalışan süreç şartı sağlıyor mu; süreç henüz imza açısından görünmüyorsa nil.
+    static func process(_ pid: Int32, satisfies text: String) -> Bool? {
+        var requirement: SecRequirement?
+        guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess, let requirement else { return false }
+        var guest: SecCode?
+        let attributes = [kSecGuestAttributePid: Int(pid)] as CFDictionary
+        guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &guest) == errSecSuccess, let guest else { return nil }
+        return SecCodeCheckValidity(guest, [], requirement) == errSecSuccess
+    }
+
+    /// Süreç görünür olana kadar bekler.
+    static func eventualProcess(_ pid: Int32, satisfies text: String) async -> Bool? {
+        var result: Bool?
+        _ = await eventually(timeout: 10) {
+            result = process(pid, satisfies: text)
+            return result != nil
+        }
+        return result
+    }
+
+    /// Test sürecinin (xctest) kimliği, cdhash'i ve tasarım şartı. Okunamazsa nil.
+    static func own() -> (identifier: String, cdhash: String, designated: String)? {
+        var code: SecCode?
+        var staticCode: SecStaticCode?
+        var requirement: SecRequirement?
+        var text: CFString?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
+              SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode,
+              SecCodeCopyDesignatedRequirement(staticCode, [], &requirement) == errSecSuccess, let requirement,
+              SecRequirementCopyString(requirement, [], &text) == errSecSuccess, let text,
+              let identifier = BundleSigning.identifier(of: staticCode), let cdhash = BundleSigning.cdhash(of: staticCode)
+        else { return nil }
+        return (identifier, cdhash, text as String)
+    }
 }

@@ -18,9 +18,9 @@ public enum HelperServiceNames {
 ///   için, ham bayt olarak. Başka hiçbir yanıt tipinde sır alanı yoktur.
 @objc public protocol HelperXPC {
     func listProfiles(reply: @escaping (Data) -> Void)
-    /// `profile`: JSON `VPNProfile`. `password`: ham bayt, boşsa kayıtlı şifre korunur.
+    /// `profile`: JSON `VPNProfile`. `password`: ham bayt (`Secret.wipingCopy()`), boşsa kayıtlı şifre korunur.
     /// `authorization`: Authorization Services dış biçimi (32 bayt); hassas işlemlerde gerekir.
-    func saveProfile(_ profile: Data, password: Data?, authorization: Data?, reply: @escaping (Data) -> Void)
+    func saveProfile(_ profile: Data, password: NSData?, authorization: Data?, reply: @escaping (Data) -> Void)
     func deleteProfile(_ id: String, reply: @escaping (Data) -> Void)
     func connect(_ id: String, reply: @escaping (Data) -> Void)
     func disconnect(reply: @escaping (Data) -> Void)

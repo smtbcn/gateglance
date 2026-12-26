@@ -92,7 +92,10 @@ public actor FakeSSHServerService: SSHServerService {
     }
 
     public func saveServer(_ server: SSHServer, credentials: SSHCredentialChanges) async throws {
-        try await write(id: server.id, changes: credentials) { _ in server }
+        // Erişimi yalnız `setAccess` değiştirir; var olan kayıtta kayıtlı değer korunur.
+        try await write(id: server.id, changes: credentials) { current in
+            SSHServerRules.applyingStoredAccess(server, stored: current)
+        }
     }
 
     public func deleteServer(id: UUID) throws {

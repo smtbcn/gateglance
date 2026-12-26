@@ -240,3 +240,19 @@ final class RealScannerTests: XCTestCase {
         XCTAssertTrue(gone)
     }
 }
+
+/// Yardımcı bağlanan süreci pid ile ölçmez: ikilisinin yerine FIFO konan süreç `SecCodeCopyGuestWithAttributes`'ı
+/// sonsuza dek bekletip kabul yolunu kilitliyordu. Kod denetimi yalnız `setCodeSigningRequirement` ile yapılır.
+final class ClientPolicySourceTests: XCTestCase {
+    func testHelperNeverMeasuresClientsByPID() {
+        let files = SourceScan.swiftFiles(under: "Sources/GateGlanceHelperCore") + SourceScan.swiftFiles(under: "Sources/gateglance-helper")
+        XCTAssertFalse(files.isEmpty)
+        for url in files {
+            for (number, line) in SourceScan.code(of: url).enumerated() {
+                for forbidden in ["SecCodeCopyGuestWithAttributes", "kSecGuestAttributePid", "processIdentifier"] {
+                    XCTAssertFalse(line.contains(forbidden), "\(url.lastPathComponent):\(number + 1): \(forbidden)")
+                }
+            }
+        }
+    }
+}

@@ -44,9 +44,9 @@ Tarih: 26.12.2026. Durum: onaylandı. 1a tamam, 1b yazıldı ve test edildi (ona
 Alınacak önlemler:
 
 1. Kurulum betiği `openfortivpn`, `libssl` ve `libcrypto` dosyalarını root'a ait `/Library/PrivilegedHelperTools/GateGlance/` altına kopyalar, kütüphane yollarını oraya çevirir ve yeniden imzalar. Taşınmış kopya denendi: çalışıyor, Homebrew'dan kütüphane yüklemiyor, toplam 5,8 MB [Ö].
-2. Ortam sıfırdan kurulur. `OPENSSL_CONF=/dev/null` denendi, yabancı kütüphane yüklenmedi [Ö]. `OPENSSL_MODULES` ve `SSL_CERT_FILE` de root'a ait yolları gösterir. Vekil (proxy) değişkenleri aktarılmaz.
+2. Ortam sıfırdan kurulur. `OPENSSL_CONF=/dev/null` denendi, yabancı kütüphane yüklenmedi [Ö]. `OPENSSL_MODULES`, `OPENSSL_ENGINES` ve `SSL_CERT_FILE` de root'a ait yolları gösterir. `SSL_CERT_DIR` araç klasöründeki root'a ait boş `certs` klasörünü gösterir. Nedeni: openfortivpn 1.24.2 her bağlantıda önce OpenSSL'in varsayılan yollarını yükler (tunnel.c, `SSL_CTX_set_default_verify_paths`), `ca-file` verilse bile. Kopyalanan libcrypto'nun derlemeye gömülü klasörü `/opt/homebrew/etc/openssl@3/certs` kullanıcı tarafından yazılabilir [Ö]; oraya konan bir CA'yı root openfortivpn kabul ederdi. Aynı sırayı uygulayan küçük bir C denemesinde sahte CA ve yerel `openssl s_server` ile: bu klasör `SSL_CERT_DIR` olarak verildiğinde `ca-file` olsa da sahte sunucu kabul edildi, boş klasörle reddedildi [Ö]. Motor yalnız ayarla ya da `user-cert = pkcs11:` ile yüklenir, ikisi de yok; `OPENSSL_ENGINES` ek önlemdir. Vekil (proxy) değişkenleri aktarılmaz.
 3. Yardımcı serbest parametre kabul etmez. Uygulama yalnız profil kimliği yollar.
-4. Ayarı yardımcı üretir: root'a ait, 0600 izinli, yalnız bilinen alanlar. `pppd-plugin`, `pppd-call`, `pppd-log`, `ca-file`, `user-cert`, `insecure-ssl` hiçbir zaman yazılmaz.
+4. Ayarı yardımcı üretir: root'a ait, 0600 izinli, yalnız bilinen alanlar. `pppd-plugin`, `pppd-call`, `pppd-log`, `user-cert`, `insecure-ssl` hiçbir zaman yazılmaz. `ca-file` her bağlantıda yazılır ve değeri yardımcının sabit CA paketidir (`cert.pem`); profilden gelmez. openfortivpn bu paketi varsayılan yollara ek olarak yükler, yükleyemezse bağlanmaz.
 5. Girdi denetimi: adres için harf, rakam, nokta, tire; port 1-65535; parmak izi 64 onaltılık karakter; kullanıcı adında satır sonu, denetim karakteri ve `#` yok; hiçbir değer `-` ile başlayamaz. Denetim hem kayıtta hem bağlantı anında yapılır.
 6. Betik kopyaladığı sürümü ve SHA-256 değerini gösterir. Homebrew güncellemesi root kopyasını değiştirmez; uygulama sürüm farkını bildirir ve kurulum yeniden istenir.
 
@@ -54,7 +54,9 @@ Kurulum anında Homebrew'daki dosya zaten bozulmuşsa bu önlemler onu yakalamaz
 
 ### Yardımcıyı kim çağırabilir
 
-Kurulum betiği uygulamanın imza şartını root'a ait bir dosyaya yazar. Yardımcı her XPC bağlantısında bu şartı (`setCodeSigningRequirement`) ve kullanıcı numarasını denetler. Şart, Developer ID ile imzalı sürümde bile o derlemenin özetini (`cdhash`) içerir; nedeni aşağıda.
+Kurulum betiği uygulamanın imza şartını root'a ait bir dosyaya yazar. Yardımcı her XPC bağlantısında bu şartı (`setCodeSigningRequirement`) ve kullanıcı numarasını denetler. Şart, Developer ID ile imzalı sürümde bile o derlemenin özetini (`cdhash`) içerir; nedeni aşağıda. `cdhash` içermeyen bir şart kayıtta dursa bile bağlantı kabul edilmez.
+
+Bağlantı kabul edilirken istemcinin süreci pid ile ölçülmez. Ölçüm, istemcinin diskteki ikilisini okur; aynı kullanıcıdaki bir süreç ikilisini silip yerine FIFO koyunca okuma hiç dönmüyordu ve bağlantıları sırayla kabul eden dinleyici kilitleniyordu. Şart denetimini `setCodeSigningRequirement` bağlantının denetim belirtecine bağlı olarak her iletide yapar. Derleme numarası bağlantıda denetlenmez, yalnız sürüm tanıtılırken: eski bir derlemenin özeti kayıtlı `cdhash`'le zaten tutmaz (testle gösterildi).
 
 | İmza | Kaydedilen şart | Yeniden derlemede |
 |---|---|---|
@@ -75,7 +77,9 @@ Developer ID anahtarı kullanıcının Anahtarlığında durur. 1a derlemesi ter
 | `cdhash` sabitleme, her güncellemede `sudo` | Aynı koruma, daha zahmetli. Ad-hoc imzada bu kullanılır, sistem onayı çalışmazsa Developer ID'de de buna dönülür. |
 | İmza anahtarının her kullanımda sorması | Tek başına yetmez. Bir kez verilen "Her Zaman İzin Ver" korumayı kaldırır, eski sürüm sorununu çözmez. Ek önlem olarak kullanıcıya önerilebilir. |
 
-Yeni sürüm tanıtılırken yardımcı ekip kimliğini de arar ve kayıtlıdan düşük derleme numarasını reddeder.
+Yeni sürüm tanıtılırken yardımcı ekip kimliğini de arar ve kayıtlıdan düşük derleme numarasını reddeder. İmza incelemesinden önce paketin içi sınırlı sayıda girdiyle gezilir: yalnız düz dosya, klasör ve paket içini gösteren göreli bağ kabul edilir; FIFO, soket ya da aygıt varsa inceleme başlamaz. İnceleme ayrı bir thread'de ve 30 sn sınırla yürür, aynı anda en çok iki inceleme olur. Ana ikilisi ya da imza kaydı FIFO olan pakette Security çerçevesi süresiz bekliyordu [Ö]; gezintiden sonra araya konan FIFO da artık yalnız o isteği zaman aşımına düşürür.
+
+Uygulamanın yardımcı çağrıları sonsuza dek beklemez: sıradan çağrı 10 sn, sistem onayı bekleyebilen çağrı 5 dk sonra "yardımcıya ulaşılamadı" ile biter. Geç gelen yanıt yok sayılır.
 
 Kullanıcının izniyle, gerçek Developer ID ile imzalanmış istemciler süreçler arası XPC üzerinden denendi (geçici kullanıcı servisi, deneme sonunda kaldırıldı) [Ö]:
 
@@ -90,7 +94,7 @@ Aynı imzalı sahte uygulama sistem onay penceresini açtırabilir. Kullanıcı 
 
 ### Hassas işlemlerin onayı yardımcıda denetlenir
 
-Onay yalnız uygulamada sorulsaydı, uygulamanın yerine geçen bir istemci onu atlardı. Bu yüzden onay penceresini yardımcının isteğiyle macOS (Authorization Services) gösterir, sonucu yardımcı doğrular [B, gerçek pencere kurulumdan sonra denenecek]. Yetki kısa ömürlüdür ve başka işleme devredilmez. Kapsamı: yeni uygulama sürümünü tanıtma, sunucuyu Şifresiz yapma, kapalı erişimi açma, kayıtlı SSH şifresini gösterme, güvenilen sertifikayı değiştirme.
+Onay yalnız uygulamada sorulsaydı, uygulamanın yerine geçen bir istemci onu atlardı. Bu yüzden onay penceresini yardımcının isteğiyle macOS (Authorization Services) gösterir, sonucu yardımcı doğrular [B, gerçek pencere kurulumdan sonra denenecek]. Yetki kısa ömürlüdür ve başka işleme devredilmez. Kapsamı: yeni uygulama sürümünü tanıtma, sunucuyu Şifresiz yapma, kapalı erişimi açma, kayıtlı SSH şifresini gösterme, güvenilen sertifikayı değiştirme. Var olan sunucuda erişimi yalnız erişim anahtarı (`setAccess`) değiştirir; sunucu penceresinin kaydı kayıtlı değeri korur. Pencere açıkken kip menüden değiştiyse pencere kaydetmek yerine formu yeniler ve bunu söyler.
 
 Kalan sınır: kullanıcı kendi başlatmadığı bir onay penceresini kabul ederse korumalar aşılır. Pencere metni hangi işlemin onaylandığını yazar.
 
@@ -116,7 +120,7 @@ Tek kullanımlık kod (OTP) isteyen sunucular ilk sürümde desteklenmez; istem 
 | Oturum Anahtarlığı (dosya tabanlı) | Elendi. İzin uygulamanın imzasına bağlı; ad-hoc imza her derlemede değiştiği için yeniden izin sorar [T]. Verilen "Her Zaman İzin Ver" onayı başka süreçlere kapı açabilir. |
 | Veri koruma Anahtarlığı | Elendi. Ad-hoc imzaya `keychain-access-groups` yetkisi eklenince uygulama açılmıyor, sistem süreci öldürüyor [Ö]. |
 
-Kasa `/Library/Application Support/GateGlance/` altında, 0600 root. İçerik AES-GCM ile şifrelenir, anahtarı Secure Enclave ile sarılır. Secure Enclave ad-hoc imzalı uygulamada, kullanıcı oturumunda çalıştı [Ö]; 1b'deki anahtar sarma testi de bu Mac'te kullanıcı oturumunda geçti [Ö]. Root yardımcı içinde çalışması [T] (1c'de denenecek); çalışmazsa anahtar root'a ait 0600 dosyada durur.
+Kasa `/Library/Application Support/GateGlance/` altında, 0600 root. İçerik AES-GCM ile şifrelenir, anahtarı Secure Enclave ile sarılır. Anahtar kaydı yazılmadan önce geri açılıp karşılaştırılır; açılamazsa kayıt yazılmaz ve dosya sağlayıcısına düşülür, böylece kasa kalıcı kilitlenmez. Secure Enclave ad-hoc imzalı uygulamada, kullanıcı oturumunda çalıştı [Ö]; 1b'deki anahtar sarma testi de bu Mac'te kullanıcı oturumunda geçti [Ö]. Root yardımcı içinde çalışması [T] (1c'de denenecek); çalışmazsa anahtar root'a ait 0600 dosyada durur.
 
 Şifreleme, diskten veya yedekten kopyalanan kasayı işe yaramaz hale getirir. Aynı hesaptaki süreçlere karşı korumayı dosya sahipliği ve çağıran denetimi sağlar. Mac değişirse kasa taşınamaz, bilgiler yeniden girilir.
 

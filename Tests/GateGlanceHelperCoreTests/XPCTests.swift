@@ -154,7 +154,7 @@ final class XPCTests: XCTestCase {
         let encoded = try JSONEncoder().encode(profile)
 
         var replies: [Data] = []
-        replies.append(await raw({ $0.saveProfile(encoded, password: Data(password.utf8), authorization: nil, reply: $1) }, on: proxy))
+        replies.append(await raw({ $0.saveProfile(encoded, password: Data(password.utf8) as NSData, authorization: nil, reply: $1) }, on: proxy))
         replies.append(await raw({ $0.listProfiles(reply: $1) }, on: proxy))
         replies.append(await raw({ $0.connect(profile.id.uuidString, reply: $1) }, on: proxy))
         if let pid = await tunnel.trackedProcessID() { pids.append(pid) }
@@ -531,38 +531,72 @@ final class XPCTests: XCTestCase {
         }
     }
 
+    /// Test sürecinin (xctest) kimliğine ve cdhash'ine sabitlenmiş şart; okunamazsa test atlanır.
+    private func ownPinned() throws -> String {
+        guard let own = TestSigning.own() else { throw XCTSkip("Test sürecinin imzası okunamadı") }
+        guard let text = SigningRequirement.requirement(identifier: own.identifier, teamID: nil, cdhash: own.cdhash) else {
+            throw XCTSkip("Test sürecinin kimliği şart metnine konamıyor: \(own.identifier)")
+        }
+        return text
+    }
+
     func testWrongUserRejects() async throws {
-        try ClientPolicy.write(ClientPolicyRecord(requirement: "anchor apple", uid: UInt32(getuid()) + 1, build: 0), to: root.paths.clientPolicyFile)
+        try ClientPolicy.write(ClientPolicyRecord(requirement: try ownPinned(), uid: UInt32(getuid()) + 1, build: 0), to: root.paths.clientPolicyFile)
         let rejected = await isRejected(listen(policy: enforcer()))
         XCTAssertTrue(rejected)
     }
 
     func testNonMatchingRequirementRejects() async throws {
-        try ClientPolicy.write(ClientPolicyRecord(requirement: "identifier \"com.example.kimse\"", uid: UInt32(getuid()), build: 0), to: root.paths.clientPolicyFile)
+        let other = try XCTUnwrap(SigningRequirement.requirement(identifier: "com.example.kimse", teamID: nil, cdhash: String(repeating: "ab", count: 20)))
+        try ClientPolicy.write(ClientPolicyRecord(requirement: other, uid: UInt32(getuid()), build: 0), to: root.paths.clientPolicyFile)
         let rejected = await isRejected(listen(policy: enforcer()))
         XCTAssertTrue(rejected)
     }
 
-    func testMatchingRequirementAcceptsAndHigherBuildRejects() async throws {
-        // Test sürecinin kendi imzası: şartı sağlayan istemci kabul edilir.
-        var code: SecCode?
-        var staticCode: SecStaticCode?
-        var requirement: SecRequirement?
-        var text: CFString?
-        guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
-              SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode,
-              SecCodeCopyDesignatedRequirement(staticCode, [], &requirement) == errSecSuccess, let requirement,
-              SecRequirementCopyString(requirement, [], &text) == errSecSuccess, let text else {
-            throw XCTSkip("Test sürecinin imza şartı okunamadı")
+    /// Şartı (kimlik + cdhash) sağlayan istemci kayıttaki derleme numarası ne olursa olsun kabul edilir: bağlantıda
+    /// derleme numarasına ve sürecin diskteki koduna bakılmaz (ikilisi silinip yerine FIFO konan süreç kabul yolunu
+    /// kilitleyemez). Zorlama `setCodeSigningRequirement` ile iletinin denetim belirtecine göre yapılır.
+    func testPinnedRequirementAcceptsWhateverTheBuild() async throws {
+        let pinned = try ownPinned()
+        for build in [0, Int.max] {
+            try ClientPolicy.write(ClientPolicyRecord(requirement: pinned, uid: UInt32(getuid()), build: build), to: root.paths.clientPolicyFile)
+            let accepted = !(await isRejected(listen(policy: enforcer())))
+            XCTAssertTrue(accepted, "build \(build): şartı sağlayan istemci kabul edilmeli")
         }
-        guard let ownBuild = BundleSigning.build(of: staticCode) else { throw XCTSkip("Test sürecinin derleme numarası yok") }
+    }
 
-        try ClientPolicy.write(ClientPolicyRecord(requirement: text as String, uid: UInt32(getuid()), build: ownBuild), to: root.paths.clientPolicyFile)
-        let accepted = !(await isRejected(listen(policy: enforcer())))
-        XCTAssertTrue(accepted, "şartı ve derleme numarasını sağlayan istemci kabul edilmeli")
+    /// Test sürecini kapsayan ama cdhash'e sabitlenmemiş şart (yalnız kimlik ya da cdhash'i "veya" ile bırakan):
+    /// aynı kimlikle imzalanmış sahte ya da eski istemciyi de geçirirdi. Kabul edilmez.
+    func testRequirementWithoutCdhashRejectsEvenIfItMatches() async throws {
+        guard let own = TestSigning.own() else { throw XCTSkip("Test sürecinin imzası okunamadı") }
+        let unpinned = [
+            "identifier \"\(own.identifier)\"",
+            "identifier \"\(own.identifier)\" or cdhash H\"\(String(repeating: "00", count: 20))\"",
+        ]
+        for text in unpinned {
+            try ClientPolicy.write(ClientPolicyRecord(requirement: text, uid: UInt32(getuid()), build: 0), to: root.paths.clientPolicyFile)
+            let rejected = await isRejected(listen(policy: enforcer()))
+            XCTAssertTrue(rejected, text)
+        }
+    }
 
-        try ClientPolicy.write(ClientPolicyRecord(requirement: text as String, uid: UInt32(getuid()), build: ownBuild + 1), to: root.paths.clientPolicyFile)
-        let rejected = await isRejected(listen(policy: enforcer()))
-        XCTAssertTrue(rejected, "kayıtlı derleme numarasından düşük istemci reddedilmeli")
+    /// Kimlik doğru, cdhash başka bir ikilinin (eski derleme): kabul yolunda süreç ölçülmediği için bağlantı açılır,
+    /// ama her ileti şarta göre denetlendiğinden hiçbir çağrı yanıt almaz.
+    func testOtherCdhashIsRefusedOnEveryMessage() async throws {
+        guard let own = TestSigning.own() else { throw XCTSkip("Test sürecinin imzası okunamadı") }
+        let oldHash = try XCTUnwrap(TestSigning.cdhash(of: Fixtures.shared.clientBuild2))
+        let text = try XCTUnwrap(SigningRequirement.requirement(identifier: own.identifier, teamID: nil, cdhash: oldHash))
+        try ClientPolicy.write(ClientPolicyRecord(requirement: text, uid: UInt32(getuid()), build: 0), to: root.paths.clientPolicyFile)
+        let listener = listen(policy: enforcer())
+        let rejected = await isRejected(listener)
+        XCTAssertTrue(rejected)
+        let client = client(listener)
+        do {
+            try await client.save(sampleProfile(), newPassword: Secret(password))
+            XCTFail("kayıt reddedilmeliydi")
+        } catch {
+            XCTAssertEqual(error as? VPNServiceError, .helperUnavailable)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.paths.vaultFile.path), "hiçbir ileti işlenmemeli")
     }
 }

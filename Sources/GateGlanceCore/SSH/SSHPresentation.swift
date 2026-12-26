@@ -19,6 +19,23 @@ public enum SSHPresentation {
         }
     }
 
+    /// Pencere açıkken kayıtlı kip başka yerden (menü) değiştiyse formun yeni hâli ve kullanıcıya gösterilecek ileti.
+    public struct ModeRefresh: Equatable, Sendable {
+        public let mode: SSHMode
+        public let notice: String
+    }
+
+    /// Kaydetmeden önce: kullanıcı kipe dokunmadıysa (`edited == opened`) ve kayıtlı kip pencere açıldığından beri
+    /// değiştiyse form kayıtlı kipe çekilir; kayıt yapılmaz, kullanıcı yeni hâli görüp yeniden kaydeder. Böylece pencere
+    /// eski kipi geri yazmaz. Kullanıcı kipi kendisi değiştirdiyse seçimi geçerlidir; yeni ya da silinmiş kayıtta nil.
+    public static func modeRefresh(opened: SSHMode, stored: SSHMode?, edited: SSHMode) -> ModeRefresh? {
+        guard let stored, stored != opened, edited == opened else { return nil }
+        return ModeRefresh(
+            mode: stored,
+            notice: "Bu sunucunun kipi pencere açıkken \(modeLabel(stored)) olarak değiştirildi. Form güncellendi; kontrol edip yeniden kaydedin."
+        )
+    }
+
     /// Kısa ad kuralı doğrulayıcıdadır; burada yalnız örnek komutun düzgün görünmesi için kaba bir denetim vardır.
     public static func exampleCommand(alias: String) -> String {
         let trimmed = alias.trimmingCharacters(in: .whitespaces)

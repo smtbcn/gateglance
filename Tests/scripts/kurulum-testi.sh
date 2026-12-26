@@ -295,6 +295,8 @@ t_sabitler() {
     has "HelperPaths openfortivpn" "$(cat "$paths")" 'appendingPathComponent("openfortivpn")'
     has "HelperPaths ossl-modules" "$(cat "$paths")" 'appendingPathComponent("ossl-modules")'
     has "HelperPaths cert.pem" "$(cat "$paths")" 'appendingPathComponent("cert.pem")'
+    has "HelperPaths certs" "$(cat "$paths")" 'appendingPathComponent("certs")'
+    has "openfortivpn ortamında SSL_CERT_DIR" "$(cat "$SRC/GateGlanceHelperCore/ProcessSpawner.swift")" '"SSL_CERT_DIR": paths.certDir'
     has "helperBinary adı" "$(cat "$proto")" 'toolDirectory + "/gateglance-helper"'
     for v in "$LABEL" "$REG" "$RIGHT" "com.smtbcn.gateglance"; do
         has "kur sabiti $v" "$kur" "\"$v\""
@@ -319,7 +321,7 @@ check_installed_tree() { # <kök> <ad öneki>
     local r="$1" n="$2" tool="$1$TOOL_L" support="$1$SUPPORT_L"
     local files
     files="$(cd "$tool" && /usr/bin/find . -mindepth 1 | LC_ALL=C /usr/bin/sort | tr '\n' ' ')"
-    eq "$n araç klasörü içeriği" "./cert.pem ./gateglance-helper ./libcrypto.3.dylib ./libssl.3.dylib ./openfortivpn ./ossl-modules " "$files"
+    eq "$n araç klasörü içeriği" "./cert.pem ./certs ./gateglance-helper ./libcrypto.3.dylib ./libssl.3.dylib ./openfortivpn ./ossl-modules " "$files"
     eq "$n araç klasörü izni" 755 "$(mode_of "$tool")"
     eq "$n openfortivpn izni" 755 "$(mode_of "$tool/openfortivpn")"
     eq "$n gateglance-helper izni" 755 "$(mode_of "$tool/gateglance-helper")"
@@ -327,6 +329,8 @@ check_installed_tree() { # <kök> <ad öneki>
     eq "$n cert.pem izni" 644 "$(mode_of "$tool/cert.pem")"
     eq "$n ossl-modules izni" 755 "$(mode_of "$tool/ossl-modules")"
     eq "$n ossl-modules boş" "" "$(ls -A "$tool/ossl-modules")"
+    eq "$n certs izni" 755 "$(mode_of "$tool/certs")"
+    eq "$n certs boş" "" "$(ls -A "$tool/certs")"
     check "$n cert.pem en az 20 sertifika" test "$(grep -c 'BEGIN CERTIFICATE' "$tool/cert.pem")" -ge 20
     local leaked=0 f
     for f in "$tool/openfortivpn" "$tool"/*.dylib; do
@@ -649,17 +653,41 @@ t_acik_tunel() {
     install "$r" "$APP_NEW"
     eq "tünel açıkken güncelleme reddedilir" 1 "$RC"
     has "ileti: VPN'i kapatın" "$OUT" "VPN'i kapatın"
+    has "ileti nedenini söyler" "$OUT" "yeni yardımcı"
+    hasnt "ileti atlatma seçeneği önermez" "$OUT" "--acik-tunelle-guncelle"
     eq "reddedilince hiçbir şey değişmedi" "$before" "$(snap "$r")"
     alive "$pid" && ok "tünel süreci yaşıyor" || bad "tünel süreci öldü"
     uninstall "$r"
     eq "tünel açıkken kaldırma reddedilir" 1 "$RC"
     has "kaldırma iletisi" "$OUT" "VPN'i kapatın"
     eq "kaldırma da hiçbir şey silmedi" "$before" "$(snap "$r")"
+    # Eski atlatma seçeneği kaldırıldı: tünel açıkken güncelleme hiçbir yoldan yapılmaz.
     install "$r" "$APP_NEW" --acik-tunelle-guncelle
-    eq "--acik-tunelle-guncelle ile güncellenir" 0 "$RC"
-    has "uyarı verilir" "$OUT" "tünel açıkken güncelleniyor"
-    alive "$pid" && ok "güncelleme sonrası tünel süreci yaşıyor" || bad "güncelleme tüneli öldürdü"
+    eq "--acik-tunelle-guncelle artık bilinmeyen seçenek" 2 "$RC"
+    has "bilinmeyen seçenek iletisi" "$OUT" "Bilinmeyen seçenek: --acik-tunelle-guncelle"
+    eq "seçenekle de hiçbir şey değişmedi" "$before" "$(snap "$r")"
+    alive "$pid" && ok "tünel süreci yine yaşıyor" || bad "tünel süreci öldü"
+    hasnt "yardımda seçenek yok" "$("$KUR" --yardim 2>&1)" "acik-tunel"
     stop_child "$pid"
+    rm -f "$r$SUPPORT_L/tunnel.pid"
+
+    # Onay beklenirken tünel açılırsa: servis durdurulmadan hemen önce yeniden bakılır, kurulum geri alınır.
+    before="$(snap "$r")"
+    rm -f "$T/yaris.pid"
+    OUT="$(/usr/bin/expect -f "$T/tunel-yanit.exp" "$tool" "$T/yaris.pid" "$KUR" --deneme-koku "$r" --brew-dizini "$BREW" --uygulama "$APP_NEW" 2>&1 </dev/null)"
+    RC=$?
+    local raced=""
+    [ -f "$T/yaris.pid" ] && raced="$(tr -cd '0-9' <"$T/yaris.pid")"
+    if [ -n "$raced" ]; then CHILDREN="$CHILDREN $raced"; ok "onay sırasında tünel açıldı (pid $raced)"; else bad "onay sırasında tünel açılamadı" "$OUT"; fi
+    eq "onay sırasında açılan tünelde güncelleme durur" 1 "$RC"
+    has "ileti: onay beklenirken açıldı" "$OUT" "Onay beklenirken"
+    has "ileti: VPN'i kapatın (yarış)" "$OUT" "VPN'i kapatın"
+    hasnt "servis durdurulmadı" "$OUT" "launchctl bootout"
+    eq "yarışta hiçbir şey değişmedi" "$before" "$(snap "$r")"
+    if [ -n "$raced" ]; then
+        alive "$raced" && ok "yarıştaki tünel süreci yaşıyor" || bad "yarıştaki tünel süreci öldü"
+        kill "$raced" 2>/dev/null
+    fi
 
     # Eski pid dosyası (süreç yok) engel değildir.
     "$DECODER" pid "$r$SUPPORT_L/tunnel.pid" 99999 "$tool"
@@ -1047,6 +1075,31 @@ spawn -noecho {*}$cmd
 expect {
     "Devam edilsin mi?" { send -- "$answer
 "; exp_continue }
+    timeout { puts "expect: zaman aşımı"; exit 99 }
+    eof
+}
+lassign [wait] pid spawnid os_error value
+exit $value
+EXPSON
+# Onay sorusu gelince kurulan openfortivpn kopyasını (sahte) başlatır, pid'ini dosyaya yazar (test o pid'i durdurur),
+# sonra "e" yanıtını verir.
+cat >"$T/tunel-yanit.exp" <<'EXPSON'
+set timeout 180
+set tool [lindex $argv 0]
+set pidfile [lindex $argv 1]
+set cmd [lrange $argv 2 end]
+spawn -noecho {*}$cmd
+expect {
+    "Devam edilsin mi?" {
+        set tpid [exec $tool -c /nonexistent >/dev/null 2>/dev/null </dev/null &]
+        set f [open $pidfile w]
+        puts $f $tpid
+        close $f
+        after 300
+        send -- "e
+"
+        exp_continue
+    }
     timeout { puts "expect: zaman aşımı"; exit 99 }
     eof
 }

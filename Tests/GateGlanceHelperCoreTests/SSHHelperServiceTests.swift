@@ -125,17 +125,16 @@ final class SSHHelperServiceTests: XCTestCase {
         XCTAssertEqual(gate.timesAsked, 0)
     }
 
-    /// `saveServer` ile kip ya da erişimi değiştirmek de onaydan geçer; yeni sır vermek bunu kaldırmaz.
-    func testSaveServerIsNoBackdoorForModeOrAccess() async throws {
+    /// `saveServer` ile kipi değiştirmek de onaydan geçer; yeni sır vermek bunu kaldırmaz.
+    func testSaveServerIsNoBackdoorForMode() async throws {
         let original = try await seed(base { $0.hostKeys = [testHostKey()]; $0.accessEnabled = false })
         let before = fixture.vaultBytes
         let passwordless = base { $0.hostKeys = [testHostKey()]; $0.accessEnabled = false; $0.mode = .passwordless }
-        let opened = base { $0.hostKeys = [testHostKey()]; $0.accessEnabled = true }
+        let openedAndPasswordless = base { $0.hostKeys = [testHostKey()]; $0.accessEnabled = true; $0.mode = .passwordless }
         for (name, target, changes) in [
             ("Şifresiz", passwordless, SSHCredentialChanges()),
-            ("erişim", opened, SSHCredentialChanges()),
             ("Şifresiz + yeni şifre", passwordless, SSHCredentialChanges(password: .set(Secret("yeni")))),
-            ("erişim + sırlar kaldırıldı", opened, SSHCredentialChanges(password: .remove)),
+            ("Şifresiz + erişim", openedAndPasswordless, SSHCredentialChanges()),
         ] {
             let error = await sshRefusal { try await self.service.saveServer(target, credentials: changes, authorization: nil) }
             XCTAssertEqual(error, .authorizationRequired, name)
@@ -143,6 +142,38 @@ final class SSHHelperServiceTests: XCTestCase {
         XCTAssertEqual(fixture.vaultBytes, before)
         let after = try await stored()
         XCTAssertEqual(after?.server, original)
+    }
+
+    /// Var olan kayıtta erişimi yalnız `setAccess` değiştirir: eski değeri gönderen kayıt erişimi açmaz (onay da sorulmaz),
+    /// kapatmaz. Yardımcı kayıtlı değeri korur.
+    func testSaveServerKeepsStoredAccess() async throws {
+        try await seed(base { $0.hostKeys = [testHostKey()]; $0.accessEnabled = false })
+        gate.set(false)
+        try await service.saveServer(base { $0.hostKeys = [testHostKey()]; $0.accessEnabled = true; $0.alias = "yeni-ad" }, credentials: SSHCredentialChanges(), authorization: nil)
+        var after = try await stored()
+        XCTAssertEqual(after?.server.alias, "yeni-ad")
+        XCTAssertEqual(after?.server.accessEnabled, false)
+        // Sırlar kaldırılsa da erişim alanı kayıttan gelir.
+        try await service.saveServer(base { $0.hostKeys = [testHostKey()]; $0.accessEnabled = true }, credentials: SSHCredentialChanges(password: .remove), authorization: nil)
+        after = try await stored()
+        XCTAssertEqual(after?.server.accessEnabled, false)
+        XCTAssertEqual(after?.hasPassword, false)
+        XCTAssertEqual(gate.timesAsked, 0)
+
+        gate.set(true)
+        try await service.setAccess(id: id, enabled: true, authorization: form)
+        try await service.saveServer(base { $0.hostKeys = [testHostKey()]; $0.accessEnabled = false; $0.alias = "ucuncu" }, credentials: SSHCredentialChanges(), authorization: nil)
+        after = try await stored()
+        XCTAssertEqual(after?.server.alias, "ucuncu")
+        XCTAssertEqual(after?.server.accessEnabled, true)
+    }
+
+    /// Yeni kayıtta verilen erişim değeri geçerlidir.
+    func testNewRecordUsesGivenAccess() async throws {
+        try await service.saveServer(base { $0.accessEnabled = false }, credentials: SSHCredentialChanges(password: .set(Secret("s"))), authorization: nil)
+        let after = try await stored()
+        XCTAssertEqual(after?.server.accessEnabled, false)
+        XCTAssertEqual(gate.timesAsked, 0)
     }
 
     func testChangesOutsidePolicyDoNotAsk() async throws {
@@ -336,17 +367,17 @@ final class SSHHelperServiceTests: XCTestCase {
         XCTAssertEqual(after?.server.host, "onaylanan.example.com")
     }
 
-    /// Beklerken kayıt değişti ama yeni hâl artık onay istemiyor (ör. erişim zaten açıldı): yazılır.
+    /// Beklerken kayıt değişti ama yeni hâl artık onay istemiyor (ör. kip zaten Şifresiz yapıldı): yazılır.
     func testChangeThatNoLongerNeedsApprovalIsWritten() async throws {
-        try await seed(base { $0.accessEnabled = false })
+        try await seed(base { $0.hostKeys = [testHostKey()] })
         let service = self.service
         let id = self.id
         let form = self.form
-        let renamed = base { $0.accessEnabled = true; $0.alias = "yeni-ad" }
+        let renamed = base { $0.hostKeys = [testHostKey()]; $0.mode = .passwordless; $0.alias = "yeni-ad" }
         let error = try await whileApprovalPending({
             try await service.saveServer(renamed, credentials: SSHCredentialChanges(), authorization: form)
         }, meanwhile: {
-            try await service.setAccess(id: id, enabled: true, authorization: form)
+            try await service.setMode(id: id, mode: .passwordless, authorization: form)
         })
         XCTAssertNil(error)
         let after = try await stored()
@@ -388,10 +419,10 @@ final class SSHHelperServiceTests: XCTestCase {
 
     /// Onay beklerken başka bir kayıt aynı kısa adı aldıysa yazılmaz.
     func testAliasTakenWhileWaitingIsRejected() async throws {
-        try await seed(base { $0.accessEnabled = false })
+        try await seed(base { $0.hostKeys = [testHostKey()] })
         let service = self.service
         let form = self.form
-        let target = base { $0.accessEnabled = true; $0.alias = "hedef" }
+        let target = base { $0.hostKeys = [testHostKey()]; $0.mode = .passwordless; $0.alias = "hedef" }
         let error = try await whileApprovalPending({
             try await service.saveServer(target, credentials: SSHCredentialChanges(), authorization: form)
         }, meanwhile: {

@@ -48,6 +48,8 @@ final class SSHEditorModel: ObservableObject {
     @Published var scan: ScanState = .idle
     @Published var errors: [SSHField: String] = [:]
     @Published var formError: String?
+    /// Kayıt yerine form yenilendiğinde gösterilen ileti (ör. kip pencere açıkken menüden değişti).
+    @Published var formNotice: String?
     @Published var confirmingDelete = false
     @Published private(set) var saving = false
 
@@ -55,6 +57,8 @@ final class SSHEditorModel: ObservableObject {
     /// Özel anahtar dosyası seçici. Pencere yöneticisi gerçek `NSOpenPanel`'i takar; anlık görüntüde hiç çağrılmaz.
     var pickKeyFile: () async -> URL? = { nil }
 
+    /// Formun dayandığı kayıtlı kip; kayıt yerine form yenilenince güncellenir.
+    private var openedMode: SSHMode
     private var approved: (endpoint: Endpoint, lines: [String])?
     private var scanTask: Task<Void, Never>?
 
@@ -66,6 +70,7 @@ final class SSHEditorModel: ObservableObject {
         isNew = entry == nil
         form = entry.map { SSHFormDraft(server: $0.server) } ?? SSHFormDraft()
         mode = entry?.server.mode ?? .prompt
+        openedMode = entry?.server.mode ?? .prompt
         vpnProfileID = SSHPresentation.resolvedVPN(entry?.server.vpnProfileID, available: vpnProfiles.map(\.id))
         authKind = entry.map { $0.hasPrivateKey && !$0.hasPassword ? .privateKey : .password } ?? .password
     }
@@ -76,6 +81,9 @@ final class SSHEditorModel: ObservableObject {
     var title: String { isNew ? "Sunucu ekle" : "Sunucuyu düzenle" }
 
     // MARK: Kayıtlı sırlar
+
+    /// Listedeki güncel kayıt; liste yenilenmediyse ya da kayıt silindiyse pencere açılırkenki.
+    private var current: SSHServerEntry? { isNew ? nil : (ssh.entry(id) ?? original) }
 
     var storedPassword: Bool { original?.hasPassword ?? false }
     var storedPrivateKey: Bool { original?.hasPrivateKey ?? false }
@@ -205,9 +213,9 @@ final class SSHEditorModel: ObservableObject {
 
     /// Kayıtlı sunucuda bu değişiklik sistem onayı ister mi (`SSHServerChangePolicy`).
     var needsSystemApproval: Bool {
-        guard let original, let draft = draftServer() else { return false }
+        guard let current, let draft = draftServer() else { return false }
         return SSHServerChangePolicy.requiresApproval(
-            existing: original.server, new: draft, keepsSecret: original.hasPassword || original.hasPrivateKey || original.hasPassphrase
+            existing: current.server, new: draft, keepsSecret: current.hasPassword || current.hasPrivateKey || current.hasPassphrase
         )
     }
 
@@ -220,7 +228,8 @@ final class SSHEditorModel: ObservableObject {
             port: port,
             username: form.username.trimmingCharacters(in: .whitespaces),
             mode: mode,
-            accessEnabled: original?.server.accessEnabled ?? true,
+            // Var olan kayıtta hizmet kayıtlı erişimi korur; yeni kayıtta açık başlar.
+            accessEnabled: current?.server.accessEnabled ?? true,
             hostKeys: hostKeys,
             vpnProfileID: selectedVPN
         )
@@ -244,6 +253,7 @@ final class SSHEditorModel: ObservableObject {
     func save() {
         guard !saving else { return }
         formError = nil
+        formNotice = nil
         errors = [:]
         let credentials = credentialChanges()
         let port = SSHFormDraft.parsePort(form.port)
@@ -265,6 +275,17 @@ final class SSHEditorModel: ObservableObject {
         passphrase = ""
         Task {
             defer { saving = false }
+            if !isNew {
+                // Pencere açıkken kip menüden değiştiyse eski kipi geri yazma: formu yenile, kullanıcıya söyle.
+                await ssh.reload()
+                if let refresh = SSHPresentation.modeRefresh(opened: openedMode, stored: ssh.entry(id)?.server.mode, edited: mode) {
+                    mode = refresh.mode
+                    openedMode = refresh.mode
+                    formNotice = refresh.notice
+                    restore(credentials)
+                    return
+                }
+            }
             do {
                 try await ssh.save(server, credentials: credentials)
                 clearSecrets()
@@ -317,7 +338,11 @@ final class SSHEditorModel: ObservableObject {
     }
 
     func delete() {
+        guard !saving else { return }
+        saving = true
+        formError = nil
         Task {
+            defer { saving = false }
             do {
                 try await ssh.delete(id)
                 clearSecrets()

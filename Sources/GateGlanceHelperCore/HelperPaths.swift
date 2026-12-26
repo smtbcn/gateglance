@@ -6,7 +6,7 @@ import GateGlanceCore
 public struct HelperPaths: Sendable {
     /// Kasa, anahtar, politika, günlük ve pid dosyalarının klasörü (0700, root).
     public let supportDir: URL
-    /// root'a ait kopyaların klasörü (openfortivpn, OpenSSL modülleri, CA paketi).
+    /// root'a ait kopyaların klasörü (openfortivpn, OpenSSL modülleri, CA paketi, boş sertifika klasörü).
     public let toolDir: URL
 
     public init(supportDir: URL, toolDir: URL) {
@@ -25,6 +25,8 @@ public struct HelperPaths: Sendable {
     public var openfortivpn: String { toolDir.appendingPathComponent("openfortivpn").path }
     public var opensslModules: String { toolDir.appendingPathComponent("ossl-modules").path }
     public var caFile: String { toolDir.appendingPathComponent("cert.pem").path }
+    /// root'a ait boş klasör: OpenSSL'in derlemeye gömülü, kullanıcının yazabildiği sertifika klasörünün yerine geçer.
+    public var certDir: String { toolDir.appendingPathComponent("certs").path }
 
     public static let production = HelperPaths(
         supportDir: URL(fileURLWithPath: "/Library/Application Support/GateGlance", isDirectory: true),

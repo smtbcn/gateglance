@@ -15,7 +15,13 @@ enum ProcessSpawner {
             "LANG": "C",
             "OPENSSL_CONF": "/dev/null",
             "OPENSSL_MODULES": paths.opensslModules,
+            // Motor klasörü de derlemeye gömülü Homebrew yoludur; motor yalnız ayarla ya da `user-cert = pkcs11:` ile
+            // yüklenir (ikisi de yok), yine de root'a ait klasöre çekilir.
+            "OPENSSL_ENGINES": paths.opensslModules,
             "SSL_CERT_FILE": paths.caFile,
+            // Kopyalanan libcrypto'nun varsayılan klasörü /opt/homebrew/etc/openssl@3/certs kullanıcının yazabildiği bir
+            // yerdir; openfortivpn varsayılan yolları her zaman yükler. Bu yüzden root'a ait boş klasör verilir.
+            "SSL_CERT_DIR": paths.certDir,
         ]
     }
 

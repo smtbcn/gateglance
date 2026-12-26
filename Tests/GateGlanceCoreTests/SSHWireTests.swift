@@ -48,7 +48,7 @@ final class SSHWireTests: XCTestCase {
         let codes: [(String, HelperRegistrationError)] = [
             ("disabledForAdHoc", .disabledForAdHoc), ("invalidBundle", .invalidBundle), ("buildTooLow", .buildTooLow),
             ("ownerMismatch", .ownerMismatch), ("authorizationRequired", .authorizationRequired),
-            ("setupIncomplete", .setupIncomplete), ("storage", .storage), ("bilinmeyen", .helperUnavailable),
+            ("setupIncomplete", .setupIncomplete), ("storage", .storage), ("busy", .busy), ("bilinmeyen", .helperUnavailable),
         ]
         for (code, expected) in codes {
             let data = try JSONEncoder().encode(Reply<Empty>(error: WireError(code: code, message: "yardımcı metni")))
@@ -59,7 +59,7 @@ final class SSHWireTests: XCTestCase {
         guard case .failure = HelperRegistrationClient.decode(Data("{}".utf8)) else { return XCTFail("boş zarf başarı sayılmamalı") }
         let all: [HelperRegistrationError] = [
             .disabledForAdHoc, .invalidBundle, .buildTooLow, .ownerMismatch, .authorizationRequired, .setupIncomplete,
-            .storage, .timedOut, .helperNotTrusted, .helperUnavailable,
+            .storage, .busy, .timedOut, .helperNotTrusted, .helperUnavailable,
         ]
         for error in all { XCTAssertFalse(error.message.isEmpty) }
         XCTAssertEqual(Set(all.map(\.message)).count, all.count, "her hatanın kendi iletisi olmalı")

@@ -348,7 +348,6 @@ final class RegistrarTests: XCTestCase {
         let app = Fixtures.shared.appBundle!
         let info = try SecBundleInspector().inspect(bundleURL: app, requirement: "identifier \"\(Fixtures.appIdentifier)\"")
         let requirement = try XCTUnwrap(SigningRequirement.requirement(identifier: info.identifier, teamID: nil, cdhash: info.cdhash))
-        let record = ClientPolicyRecord(requirement: requirement, uid: UInt32(getuid()), build: info.build)
 
         let genuine = Process()
         genuine.executableURL = app.appendingPathComponent("Contents/MacOS/client")
@@ -359,18 +358,14 @@ final class RegistrarTests: XCTestCase {
         try fake.run()
         defer { TestProcesses.stop(fake) }
 
-        func verdict(_ process: Process) async -> ClientDecision {
-            var result = ClientDecision.denied(.codeNotFound)
-            _ = await eventually {
-                result = ClientPolicy.evaluate(pid: process.processIdentifier, uid: UInt32(getuid()), against: record)
-                return result != .denied(.codeNotFound)
-            }
-            return result
+        func verdict(_ process: Process) async -> Bool? {
+            await TestSigning.eventualProcess(process.processIdentifier, satisfies: requirement)
         }
         let genuineVerdict = await verdict(genuine)
         let fakeVerdict = await verdict(fake)
-        XCTAssertEqual(genuineVerdict, .allowed)
-        XCTAssertEqual(fakeVerdict, .denied(.requirementFailed))
+        XCTAssertEqual(genuineVerdict, true)
+        XCTAssertEqual(fakeVerdict, false)
+        XCTAssertTrue(SigningRequirement.isPinned(requirement), "tanıtmanın yazdığı şart bağlantı kuralının kabul ettiği biçimde")
     }
 }
 

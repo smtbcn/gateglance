@@ -239,7 +239,7 @@ public actor TunnelController {
         do {
             try FileSecurity.ensureDirectory(paths.supportDir)
             try FileSecurity.ensureDirectory(paths.runDir)
-            confURL = try ConfigWriter.write(profile, in: paths.runDir)
+            confURL = try ConfigWriter.write(profile, caFile: paths.caFile, in: paths.runDir)
             logFD = try FileSecurity.openLogTruncated(paths.logFile)
         } catch {
             throw LaunchError(message: "Ayar ya da günlük dosyası yazılamadı.")

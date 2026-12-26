@@ -61,7 +61,7 @@ Geri dönüş (kasa korunur, uygulama silinmeden önce sorulur):
 sudo ./scripts/yardimci-kaldir.sh
 ```
 
-Yeniden çalıştırmak güncellemedir. Yardımcı açık bir VPN tüneli tutuyorsa betik durur; önce GateGlance'ten VPN'i kapatın. Tünel açıkken bilerek güncellemek için `--acik-tunelle-guncelle` ekleyin.
+Yeniden çalıştırmak güncellemedir. Yardımcı açık bir VPN tüneli tutuyorsa betik durur; önce GateGlance'ten VPN'i kapatın. Bunun bir atlatma seçeneği yok: güncellemede araç klasörü değişir, yeni yardımcı eski tüneli sahiplenemez ve tünel uygulamadan kapatılamaz. Onay sorusu beklenirken bir tünel açılırsa betik servisi durdurmadan önce bunu görür ve hiçbir şeyi değiştirmeden durur.
 
 ### 1.4 Uygulamada VPN profilini girin
 
@@ -129,6 +129,6 @@ Bu noktalar sudo'suz test ortamında denenemedi; ilk kurulumda gözleyin ve tak�
 - Sürüm denetiminde kullanıcıya geçiş (`sudo -n -u "#<uid>"`). Root'tan çağrıldığı için parola sormaması beklenir; sudoers ayarı farklıysa betik "çalıştıramadı" deyip hiçbir şey değiştirmeden durur. Böyle olursa iletiyi bildirin.
 - Sürüm tanıtma ya da hassas işlemde çıkan sistem onay penceresi Touch ID (ya da Mac şifresi) soruyor mu; pencere metni işlemi söylüyor mu.
 - Kasa anahtarı Secure Enclave ile mi yoksa dosyayla mı oluştu (uygulama ayarlarında görünür).
-- Servis durdurulunca ya da güncellenince açık tünelin yaşaması (`AbandonProcessGroup`). Güncellemeyi ilk kez tünel açıkken değil, kapalıyken yapın; `--acik-tunelle-guncelle` ancak bundan sonra kullanılsın.
+- Servis durdurulunca açık tünelin yaşaması (`AbandonProcessGroup`) ve yardımcı yeniden başlayınca tüneli sahiplenmesi. Güncelleme tünel açıkken her zaman reddedilir.
 - Anahtar açıkken yeşil mi; panelde Tab ile gezerken odak halkası görünüyor mu.
 - Yardımcı çökerse launchd'nin yeniden başlatıp tüneli sahiplenmesi.
