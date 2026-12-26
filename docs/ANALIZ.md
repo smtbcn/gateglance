@@ -1,0 +1,272 @@
+# GateGlance: analiz ve plan
+
+Tarih: 26.12.2026. Durum: onay bekliyor, uygulama kodu yazılmadı.
+
+İşaretler: **[Ö]** bu Mac'te ölçüldü. **[B]** belgeden veya kaynak koddan okundu. **[T]** tahmin, ilgili aşamada denenecek.
+
+## 1. Önerilen mimari
+
+```
+ GateGlance.app (kullanıcı)          gateglance-helper (root, LaunchDaemon)
+ ┌───────────────────────┐   XPC    ┌─────────────────────────────────────┐
+ │ menü çubuğu, panel,   │ ───────► │ şifreli kasa (yalnız root okur)     │
+ │ ayar pencereleri      │ ◄─────── │ VPN aç / kapat / durum              │
+ │ SSH ana bağlantıları  │  durum   │ root'a ait openfortivpn kopyası     │
+ └───────────▲───────────┘          └──────────────────┬──────────────────┘
+             │ yerel soket                             │ şifre: stdin borusu
+        gg-ssh (küçük komut)                           ▼
+             ▲                                 openfortivpn → pppd
+             │ Match exec
+   ssh / scp / rsync / git
+```
+
+- Menü çubuğu uygulaması MacGlance düzeninde kurulur: Swift Package, SwiftUI + AppKit, `build.sh`, `LSUIElement`, dış bağımlılık yok, macOS 14+, Türkçe arayüz.
+- Root yetkisi gereken işi küçük bir yardımcı yapar. Yardımcı bir kez `sudo` ile kurulur, sonra Mac şifresi sorulmaz ve hiçbir yerde saklanmaz.
+- Tüm profiller ve şifreler yardımcının kasasında durur. VPN şifresi kasadan doğrudan `openfortivpn`'e gider. Yardımcıda VPN şifresini geri veren bir çağrı bulunmaz.
+- `ssh sunucu1` için `~/.ssh/config` dosyasının başına üç satır eklenir. Adres ve kullanıcı bağlantı anında uygulamadan gelir.
+- Şifresiz sunucuda bağlantıyı uygulama açar, terminaldeki `ssh` bu hazır bağlantıyı paylaşır. Şifre terminale geçmez ve `BatchMode=yes` çalışır.
+
+## 2. Root yetkisi
+
+| Seçenek | Sonuç |
+|---|---|
+| **LaunchDaemon yardımcı, `sudo` betiğiyle kurulur** | **Öneri.** İmza türünden bağımsız çalışması bekleniyor [T, 1. bölümde denenecek]. Kaynaktan derleyen herkes kurabilir. |
+| `SMAppService.daemon` | Kurulumu daha rahat. Ad-hoc imzayla kayıt hatası bildirilmiş ([Apple forumu](https://developer.apple.com/forums/thread/799910)) [B]. Kesin engel olduğu ölçülmedi: denemek sisteme kayıt eklemek demek. Geliştirici imzalı sürüm çıkarsa yeniden bakılır. |
+| sudoers `NOPASSWD` | Elendi. Aynı hesaptaki her süreç komutu çağırabilir, çağıran doğrulanamaz. |
+| Her seferinde yönetici onayı | Elendi. Tek tık isteğini karşılamıyor. |
+
+### Homebrew ikilisi neden doğrudan çalıştırılmaz
+
+- `openfortivpn` ve bağlı olduğu OpenSSL kütüphaneleri `/opt/homebrew` altında, kullanıcı tarafından yazılabilir [Ö].
+- OpenSSL'in varsayılan ayar klasörü de orada ve yazılabilir [Ö]. Ayar dosyasına eklenen bir satır, sürece yabancı kütüphane yükletiyor. Denemede yüklendi [Ö]. Yalnız ikiliyi kopyalamak bu yüzden yetmez.
+- `-c` verilmezse `openfortivpn` yine `/opt/homebrew/etc` altındaki ayarı okur [B].
+
+Alınacak önlemler:
+
+1. Kurulum betiği `openfortivpn`, `libssl` ve `libcrypto` dosyalarını root'a ait `/Library/PrivilegedHelperTools/GateGlance/` altına kopyalar, kütüphane yollarını oraya çevirir ve yeniden imzalar. Taşınmış kopya denendi: çalışıyor, Homebrew'dan kütüphane yüklemiyor, toplam 5,8 MB [Ö].
+2. Ortam sıfırdan kurulur. `OPENSSL_CONF=/dev/null` denendi, yabancı kütüphane yüklenmedi [Ö]. `OPENSSL_MODULES` ve `SSL_CERT_FILE` de root'a ait yolları gösterir. Vekil (proxy) değişkenleri aktarılmaz.
+3. Yardımcı serbest parametre kabul etmez. Uygulama yalnız profil kimliği yollar.
+4. Ayarı yardımcı üretir: root'a ait, 0600 izinli, yalnız bilinen alanlar. `pppd-plugin`, `pppd-call`, `pppd-log`, `ca-file`, `user-cert`, `insecure-ssl` hiçbir zaman yazılmaz.
+5. Girdi denetimi: adres için harf, rakam, nokta, tire; port 1-65535; parmak izi 64 onaltılık karakter; kullanıcı adında satır sonu, denetim karakteri ve `#` yok; hiçbir değer `-` ile başlayamaz. Denetim hem kayıtta hem bağlantı anında yapılır.
+6. Betik kopyaladığı sürümü ve SHA-256 değerini gösterir. Homebrew güncellemesi root kopyasını değiştirmez; uygulama sürüm farkını bildirir ve kurulum yeniden istenir.
+
+Kurulum anında Homebrew'daki dosya zaten bozulmuşsa bu önlemler onu yakalamaz.
+
+### Yardımcıyı kim çağırabilir
+
+Kurulum betiği uygulamanın imza şartını root'a ait bir dosyaya yazar. Yardımcı her XPC bağlantısında bu şartı (`setCodeSigningRequirement`) ve kullanıcı numarasını denetler.
+
+| İmza | Kaydedilen şart | Yeniden derlemede |
+|---|---|---|
+| Ad-hoc | O derlemenin özeti (`cdhash`) | Özet değişiyor [Ö]. Her güncellemede `sudo` ile yeniden kurulum gerekir. |
+| Developer ID | Ekip kimliği + uygulama kimliği | Aynı kalır [B]. |
+
+Ad-hoc imzada yalnız uygulama kimliğine bakmak işe yaramıyor: aynı kimliği taşıyan sahte bir ikili denetimi geçti, `cdhash` şartı ise onu reddetti [Ö]. Uygulama "hardened runtime" ile imzalanır; bununla `DYLD_INSERT_LIBRARIES` enjeksiyonu engellendi [Ö].
+
+Bu Mac'te iki Developer ID kimliği kayıtlı [Ö]. Sahipleri incelenmedi ve denemelerde kullanılmadı (bkz. karar 1).
+
+## 3. VPN şifresinin geçişi
+
+`openfortivpn` şifreyi standart girdiden okuyor ve girdi boru olduğunda da çalışıyor [Ö]. Akış:
+
+1. Kullanıcı şifreyi uygulama penceresine yazar, uygulama XPC ile yardımcıya verir.
+2. Yardımcı onu kasaya şifreli yazar.
+3. Bağlanırken belleğe açar, borudan `openfortivpn`'e yollar ve kendi tamponunu sıfırlar.
+
+Şifre komut satırına, ortam değişkenine, günlüğe veya geçici dosyaya düşmez. Adres ve kullanıcı da 0600 ayar dosyasından gider, `ps` çıktısında görünmez. Pinentry elendi: root adına ek bir program çalıştırmayı gerektirir, faydası yok.
+
+Uygulama belleğindeki kopya Swift/AppKit metin alanlarında kesin olarak silinemez. Pencere kapanınca alan boşaltılır, daha fazlası vaat edilmez.
+
+Tek kullanımlık kod (OTP) isteyen sunucular ilk sürümde desteklenmez; istem görülürse bağlantı "Doğrulama kodu isteniyor, desteklenmiyor" hatasıyla durur.
+
+## 4. Saklama
+
+| Seçenek | Sonuç |
+|---|---|
+| **Root'a ait şifreli kasa** | **Öneri.** Aynı hesaptaki süreçler dosyayı okuyamaz. Ad-hoc yeniden derleme kasayı bozmaz. |
+| Oturum Anahtarlığı (dosya tabanlı) | Elendi. İzin uygulamanın imzasına bağlı; ad-hoc imza her derlemede değiştiği için yeniden izin sorar [T]. Verilen "Her Zaman İzin Ver" onayı başka süreçlere kapı açabilir. |
+| Veri koruma Anahtarlığı | Elendi. Ad-hoc imzaya `keychain-access-groups` yetkisi eklenince uygulama açılmıyor, sistem süreci öldürüyor [Ö]. |
+
+Kasa `/Library/Application Support/GateGlance/` altında, 0600 root. İçerik AES-GCM ile şifrelenir, anahtarı Secure Enclave ile sarılır. Secure Enclave ad-hoc imzalı uygulamada, kullanıcı oturumunda çalıştı [Ö]. Root yardımcı içinde çalışması [T]; çalışmazsa anahtar root'a ait 0600 dosyada durur.
+
+Şifreleme, diskten veya yedekten kopyalanan kasayı işe yaramaz hale getirir. Aynı hesaptaki süreçlere karşı korumayı dosya sahipliği ve çağıran denetimi sağlar. Mac değişirse kasa taşınamaz, bilgiler yeniden girilir.
+
+Sır olmayan alanlar (ad, adres, kullanıcı) da kasadadır. `UserDefaults` yalnız görünüm tercihlerini tutar.
+
+Kasada kayıtlı şifreyi değiştirmek, bir sunucuyu Şifresiz yapmak ve kayıtlı SSH şifresini görmek Touch ID ya da Mac şifresi ister. Bu pencere (`LocalAuthentication`) entitlement olmadan kullanılabilir görünüyor [Ö]. Ölçüm anında bu Mac'te biyometri kullanılamıyordu [Ö], o durumda macOS Mac şifresini sorar; uygulama şifreyi görmez.
+
+## 5. `ssh sunucu1` nasıl çalışır
+
+`~/.ssh/config` başına, kullanıcı onayıyla ve yedek alınarak eklenir:
+
+```
+Match exec "/Applications/GateGlance.app/Contents/MacOS/gg-ssh hazirla %n"
+  Include ~/.gateglance/run/%n.conf
+Match all
+```
+
+1. `ssh` bağlanmadan önce `gg-ssh` komutunu çalıştırır.
+2. Ad uygulamada yoksa komut "hayır" der ve `ssh` eskisi gibi davranır.
+3. Ad varsa uygulama o sunucunun ayarını 0700 klasörde 0600 bir dosyaya yazar, `ssh` okur, dosya birkaç saniye sonra silinir.
+
+Dosyada şifre veya anahtar olmaz. Adres, kullanıcı ve port kısa süre diskte durur; bunları `ssh -G sunucu1` da gösterir. Yani bu alanlar terminalden gizlenmiş sayılmaz.
+
+### Deneme sonuçları (127.0.0.1, geçici `sshd`) [Ö]
+
+| Deneme | Sonuç |
+|---|---|
+| `Match exec` içinde üretilen dosyanın aynı anda `Include` edilmesi | Çalıştı |
+| Bilinmeyen ad | Normal `ssh` davranışı |
+| `SSH_ASKPASS` + `REQUIRE=force`, `BatchMode` yok | Çalıştı |
+| `SSH_ASKPASS` + `BatchMode=yes` | Çalışmadı |
+| Hazır ana bağlantı üzerinden `BatchMode=yes` ile `ssh`, `scp`, `rsync`, `git` | Dördü de çalıştı |
+| Aynı ana bağlantıda 8 paralel oturum | 8/8 |
+| Aynı ana bağlantıda 20 paralel oturum | 10/20; sınır sunucudaki `MaxSessions` (varsayılan 10) |
+| Ana bağlantıyı kapatma (`-O exit`) | Açık oturumlar da kapandı |
+| Anahtarı `ssh-add -` ile diske yazmadan ajana verme | Çalıştı |
+| `gg-ssh` benzeri basit betiğin her `ssh` çağrısına eklediği süre | Yaklaşık 5 ms |
+
+Şifreyle kimlik doğrulayan bir sunucu denenmedi: root olmayan `sshd` Mac hesabının şifresini doğrulayamıyor, denemelerde parolalı anahtar kullanıldı. 2. bölümün ilk işi şifre kabul eden yerel bir test sunucusu kurmak.
+
+### Seçenekler
+
+| Seçenek | Sonuç |
+|---|---|
+| **`Match exec` + `Include` + uygulamanın açtığı ana bağlantı** | **Öneri.** Sistem `ssh`'ını kullanan her araçta çalışır, `BatchMode` sorununu çözer, terminale şifre vermez. |
+| `ProxyCommand` | Tek başına yetmez. Kullanıcı adını ve kimlik doğrulamayı değiştiremez. |
+| PATH'e konan `ssh` sarmalayıcısı | Elendi. `/usr/bin/ssh` yazan araçlar atlar. |
+| Terminalde `SSH_ASKPASS` | Elendi. `BatchMode=yes` ile çalışmaz, şifre aynı hesaptaki sürece verilmiş olur. Yalnız uygulamanın kendi açtığı ana bağlantıda kullanılır. |
+| Uygulamanın kendi ssh-agent soketi | Elendi. Şifreyle girilen sunucularda işe yaramaz. Anahtarlı sunucuda ana bağlantı açılırken geçici `ssh-agent` kullanılır, giriş bitince kapatılır. |
+
+### Kipler
+
+| | Şifreli | Şifresiz | Erişim kapalı |
+|---|---|---|---|
+| Üretilen ayar | `PubkeyAuthentication no`, `IdentityAgent none`, `ControlPath none`, yalnız şifre yöntemleri | `ControlPath` = uygulamanın ana bağlantısı | Hemen hata veren `ProxyCommand` |
+| `ssh sunucu1` | Terminal şifreyi sorar | Kendiliğinden girer | "Erişim GateGlance'te kapalı" |
+| `BatchMode=yes` | Hata verir, istenen davranış bu | Çalışır | Hata verir |
+| Kasadaki şifre | Bağlantı için verilmez | Yalnız uygulamanın başlattığı `ssh` alır | Verilmez |
+
+Ana bağlantı ilk `ssh` çağrısında açılır. Askpass isteğini yanıtlamadan önce uygulama, soran sürecin kendi `gg-ssh` ikilisi ve ebeveyninin kendi başlattığı `ssh` olduğunu denetler. Sunucunun anahtarı ilk bağlantıda pencerede onaylatılır ve kasada tutulur; değişirse bağlantı durur.
+
+Sınırlar:
+
+- 10'dan fazla eşzamanlı oturumda fazlası reddedilir. Gerekirse sunucu başına ikinci ana bağlantı açılır.
+- Uygulama kapalıyken kayıtlı adlar çalışmaz. `gg-ssh` uygulamayı arka planda başlatmayı dener.
+- Kendi SSH kütüphanesini kullanan programlar (bazı veritabanı ve FTP istemcileri) bu düzenden yararlanamaz.
+
+## 6. Tehdit modeli
+
+Varsayılan karşı taraf: kullanıcıyla aynı Mac hesabında çalışan, terminal kullanabilen, root olmayan bir süreç. Yapay zekâ aracı bu gruptadır.
+
+**Engeller**
+
+- VPN şifresini okumayı. Kasa root'a ait, yardımcıda şifreyi döndüren çağrı yok.
+- Şifresiz sunucunun şifresini veya özel anahtarını terminalden istemeyi. Terminal açık bağlantıyı kullanır, sırrı görmez.
+- Şifreli sunucuya `ssh sunucu1` ile şifresiz girmeyi.
+- Yardımcıya başka bir programdan komut vermeyi ve yardımcı üzerinden root yetkisi almayı.
+- Diskten veya yedekten kopyalanan kasayı başka makinede açmayı.
+
+**Engellemez**
+
+- `~/.ssh` içinde sunucunun anahtarı kaldıkça `ssh -i anahtar kullanıcı@adres` ile girişi. Kip ayarı komut satırından eziliyor [Ö]. Şifreli kipin gerçekten bağlayıcı olması için o anahtar bu klasörden kaldırılmalı ya da sunucudaki `authorized_keys` satırı silinmeli. Uygulama uyuşan anahtar bulursa sunucunun yanında "Anahtarla atlanabilir" uyarısı gösterir.
+- Şifresiz sunucuda aynı hesaptaki her sürecin bağlanmasını. Kip bunun için var; program ayırt edilmez.
+- Şifreyi başka yerden bilen birinin onu terminale yazmasını (sohbet geçmişi, not dosyası, eski betikler).
+- Kullanıcının yazdığı şifreyi klavye izleme, ekran okuma veya sahte `ssh` ile yakalamayı. Şifre, denetlenen bir terminale yazılırsa o terminali yöneten süreç görebilir.
+- Erişilebilirlik izni olan bir sürecin GateGlance düğmelerine tıklamasını. VPN'i açıp kapatabilir; kip değiştirme ayrıca Touch ID/Mac şifresi ister.
+- `~/.ssh/config` satırlarının silinmesini veya değiştirilmesini. Bu durumda sır sızmaz, kayıtlı ad çalışmaz.
+- Root yetkisi almış bir süreci. Mac şifresini bilen veya açık `sudo` oturumunu kullanan süreç her şeyi yapabilir.
+
+VPN şifresini Anahtarlık'a `security` komutuyla yazan betiklerden geçişte eski kayıt silinmelidir. Böyle bir kayda varsayılan olarak aynı komut sormadan erişir [T, sır okumamak için denenmedi]; kayıt durdukça terminal kullanan bir süreç şifreyi oradan alabilir.
+
+## 7. VPN durumları
+
+Durumlar: Kapalı, Açılıyor, Açık, Kapanıyor, Koptu, Hata, Dışarıdan açık. Yardımcı durumu `openfortivpn` günlük satırlarından ve sürecin yaşayıp yaşamadığından çıkarır. Günlük root'a ait 0600 dosyadır, her bağlantıda sıfırlanır, arayüze sadeleştirilmiş ileti gider.
+
+| Olay | Davranış |
+|---|---|
+| `Tunnel is up and running` satırı [B] | Açık, simge yeşil |
+| Yanlış şifre (`Could not authenticate`) [B] | Hata. Kendiliğinden yeniden denenmez, hesap kilitlenmesin. |
+| Sertifika değişti (`certificate validation failed`) [B] | Hata. Eski ve yeni parmak izi yan yana gösterilir, yenisi ancak kullanıcı onayıyla kaydedilir. |
+| Uyku-uyanma, ağ değişimi | Süreç ve `ppp` arayüzü denetlenir. Kopmuşsa "Koptu". İsteğe bağlı otomatik yeniden bağlanma: en çok 3 deneme, artan aralık. |
+| Tünel sessizce ölür | `openfortivpn`, `pppd`'yi canlılık denetimi olmadan başlatıyor [B]. Profile isteğe bağlı "denetim adresi" (adres:port) eklenir; yanıt yoksa simge turuncu olur. |
+| Uygulama çöker veya kapanır | VPN açık kalır, uygulama açılınca durumu yardımcıdan alır. |
+| Yardımcı çöker | launchd yeniden başlatır. Tünel sürer, yardımcı süreci kayıtlı numara ve başlangıç zamanıyla yeniden sahiplenir [T]. |
+| Kapatma | Yalnız kendi başlattığı sürece SIGTERM. `openfortivpn` rotaları geri alır [B]. 10 saniyede kapanmazsa uyarı çıkar; zorla kapatma rota temizliğini atlattığı için ayrıca sorulur. |
+| Terminalden bir betikle açılmış VPN | Root süreci olduğu halde ad ve yoluyla tanınıyor [Ö]. "Dışarıdan açık" gösterilir. Uygulama onu kapatmaz ve ikinci bağlantı açmaz. |
+
+Aynı anda tek VPN açılır; başka profil seçilirse önce açık olanı kapatmak için sorulur.
+
+## 8. Veri modeli
+
+```
+Kasa          { sürüm, vpn: [VPNProfili], sunucular: [Sunucu] }
+
+VPNProfili    { id, ad, adres, port, kullanıcı, şifre*, parmakİzleri[],
+                realm?, denetimAdresi?, yenidenBağlan, varsayılan }
+
+Sunucu        { id, kısaAd, adres, port, kullanıcı, şifre*?, özelAnahtar*?,
+                anahtarParolası*?, sunucuAnahtarları[], kip: şifreli|şifresiz,
+                erişimAçık, vpnProfilId? }
+```
+
+`*` sırdır. Yardımcı listede yalnız "kayıtlı / kayıtlı değil" bilgisini verir. Şifreli kipte şifreyi kaydetmek isteğe bağlıdır, önerilen boş bırakmaktır. Kısa ad harf, rakam, nokta, tire ve alt çizgiyle sınırlıdır.
+
+Yardımcı çağrıları: `liste`, `vpnKaydet`, `vpnSil`, `vpnAç(id)`, `vpnKapat`, `durum`; 2. bölümde `sunucuKaydet`, `sunucuSil`, `kipDeğiştir`, `sunucuSırrı(id)`. Sonuncusu yalnız imzası doğrulanmış uygulamaya, erişimi açık ve Şifresiz sunucular için yanıt verir. Kayıtlı şifreyi gösterme bunun dışında ayrı bir çağrıdır ve uygulamada kimlik onayı ister.
+
+## 9. Ekranlar
+
+1. **Menü çubuğu simgesi.** Kapalı: sistem renginde. Açılıyor: hareketli. Açık: yeşil. Koptu veya yanıt yok: turuncu. Hata: kırmızı. Durum simge şekliyle de ayrılır. Sol tık varsayılan VPN'i açar/kapatır, sağ tık paneli açar.
+2. **Panel** (330 pt, MacGlance görünümü). Üstte VPN profilleri ve anahtarları, altında SSH sunucuları: ad, kip rozeti, erişim anahtarı. En altta Ayarlar ve Çıkış.
+3. **VPN profili penceresi.** Ad, adres, port, kullanıcı, şifre, parmak izi, denetim adresi, yeniden bağlan.
+4. **Sunucu penceresi.** Kısa ad, adres, port, kullanıcı, kip, şifre, anahtar yükleme, varsa "Anahtarla atlanabilir" uyarısı.
+5. **Kurulum.** Yardımcı durumu, çalıştırılacak `sudo` komutu, `ssh` bağlantısını ekle/kaldır, oturum açılınca başlat.
+
+## 10. Geçiş ve geri dönüş
+
+**VPN**
+
+1. Bugün kullanılan VPN betiği olduğu gibi kalır. Yardımcı kurulur, bilgileri kullanıcı pencereye kendisi girer.
+2. Kullanıcı uygun gördüğü bir anda eski VPN'i kapatır ve GateGlance ile açar. Sorun çıkarsa eski betikle döner.
+3. Birkaç gün sorunsuz kullanımdan sonra, kullanıcı onayıyla eski betik ve Anahtarlık kaydı kaldırılır.
+
+**SSH**
+
+1. `~/.ssh/config` yedeklenir, üç satır eklenir. Uygulamada kayıtlı olmayan adlar etkilenmez.
+2. Sunucular tek tek taşınır: uygulamaya girilir, denenir, sonra eski `Host` bloğu kaldırılır. Blok kalırsa eski `IdentityFile` satırı yeni ayara eklenir.
+3. Şifreli olacak sunucuda anahtar dosyası en son kaldırılır. Öncesinde sunucunun şifreyle girişi kabul ettiği ayrı bir oturumla doğrulanır; yoksa erişim kilitlenebilir.
+
+Geri dönüş: üç satırı silmek veya yedeği geri koymak. Yardımcı için `sudo ./yardimci-kaldir.sh`.
+
+## 11. Lisans
+
+- GateGlance MIT olur. `openfortivpn` GPLv3 ve OpenSSL istisnası taşır [B]. Ayrı süreç olarak çalıştırıldığı için GateGlance kodunun GPL olması gerekmez (yaygın yorum, hukuki görüş değildir).
+- Depoya ve pakete `openfortivpn` konmaz. Kullanıcı `brew install openfortivpn` ile kurar, betik yerelde kopyalar. Paketle dağıtılsaydı GPL kaynak sunma yükümlülüğü doğardı.
+- Kaynaktan derleyen için imza gerekmez. Hazır paket indirilecekse Gatekeeper için Developer ID ve noter onayı gerekir.
+
+## 12. Aşamalar ve testler
+
+Her aşama sonunda durulur ve onay beklenir.
+
+| Aşama | İş | Test |
+|---|---|---|
+| 1a | Uygulama iskeleti, simge, panel, profil penceresi, sahte yardımcı | Durum makinesi birim testleri, açık/koyu ekran görüntüleri |
+| 1b | Yardımcı, kasa, XPC, girdi denetimi, sahte `openfortivpn` | Root'suz test kipinde: doğru/yanlış şifre, sertifika değişimi, kopma, geç kapanma. Zararlı girdiler (satır sonu, `-` ile başlayan, `pppd-plugin`). Sahte imzalı istemci reddi. Test şifresinin `ps`, ortam, günlük ve dosyalarda aranması. |
+| 1c | Kurulum/kaldırma betikleri | Kullanıcı inceler ve `sudo` ile çalıştırır. Dosya sahipliği, Secure Enclave, çökme sonrası sahiplenme, kaldırınca iz kalmaması. VPN açılmaz. |
+| 1d | Gerçek VPN denemesi | Yalnız kullanıcı onayıyla ve VPN'e bağlı iş yokken. Aç, kapat, uyku-uyanma, ağ değişimi; rota ve DNS'in eski haline dönmesi. |
+| 2a | `gg-ssh`, sunucu penceresi, kipler | Yerel şifreli ve anahtarlı test sunucuları, ayrı `-F` ayarıyla. `ssh`, `scp`, `rsync`, `git`, `BatchMode`, paralel oturum, erişim kapatma. `~/.ssh` dosyalarına dokunulmaz. |
+| 2b | `~/.ssh/config` bağlantısı ve geçiş | Kullanıcı onayıyla, tek sunucuyla başlanır. Kayıtlı olmayan adların önce/sonra `ssh -G` karşılaştırması. |
+| 3 | Açık kaynak hazırlığı | README, lisans, sır taraması. Yayını kullanıcı yapar. |
+
+## 13. Kullanıcıdan beklenen kararlar
+
+| # | Karar | Öneri |
+|---|---|---|
+| 1 | İmza: ad-hoc mu, Developer ID mi? | Mac'teki Developer ID kimliklerinden biri kişisel olarak kullanıcıya aitse o. Güncellemede `sudo` gerekmez. Şirkete aitse ad-hoc; imza adı herkese görünür. |
+| 2 | Sol tık doğrudan VPN'i açıp kapatsın, panel sağ tıkta mı olsun? | Evet. Uygulama üzerinden açık SSH oturumu varsa kapatmadan önce sorsun. |
+| 3 | Şifreli olacak sunucular şifreyle girişi kabul ediyor mu? Bugün anahtarla giriliyor, bilinmiyor. | Önce kontrol edilsin. Kabul etmeyen sunucuda anahtar kasaya alınıp her girişte Touch ID/Mac şifresi sorulsun ("Onaylı" kip). |
+| 4 | Şifreli sunucuların anahtarları `~/.ssh` klasöründen kaldırılsın mı? | Evet, geçişin son adımında. Yoksa kip `ssh -i` ile atlanır. |
+| 5 | Bağlantı kopunca VPN kendiliğinden yeniden açılsın mı? | Ayar olsun, başlangıçta kapalı. |
+| 6 | Yardımcının bir kez `sudo` ile kurulması uygun mu? | Evet. Betik önce kullanıcıya gösterilir. |
+
+1. aşama için yalnız 1, 2 ve 6 gerekli.
