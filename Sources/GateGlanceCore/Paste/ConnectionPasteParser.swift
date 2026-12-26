@@ -2078,8 +2078,17 @@ private enum Secrets {
         if form == .spaced {
             guard Text.tokens(region).count == 1, value.contains(where: { !$0.properties.isAlphabetic && !$0.isCombiningMark }) else { return false }
         }
-        candidates.add(Text.string(value), strong: form == .explicit && !stripped)
+        let text = Text.string(value)
+        candidates.add(text, strong: form == .explicit && !stripped && !containsLabel(text))
         return true
+    }
+
+    /// Aynı satırda şifreden sonra başka alan gelmiş olabilir ("Şifre: abc Port: 22"): değer bozulmaz, emin değil sayılır.
+    private static func containsLabel(_ text: String) -> Bool {
+        text.firstMatch(
+            of: #/(^|[\s,;|])(port|ip|host|hostname|server|sunucu|adres|user|username|login|kullanıcı|kullanıcı adı)\s*[:=]/#
+                .ignoresCase()
+        ) != nil
     }
 }
 
