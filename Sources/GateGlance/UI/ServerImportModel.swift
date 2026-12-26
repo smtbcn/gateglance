@@ -11,6 +11,8 @@ final class SSHImportModel: ObservableObject {
     enum Availability: Equatable {
         case selectable
         case unsupported(String)
+        /// Sunucu kimliği uyuşmuyor ya da iptal edilmiş: işaretlenemez, kutu kapalı kalır, uyarı satırda durur.
+        case blocked(String)
         case added
     }
 
@@ -30,6 +32,20 @@ final class SSHImportModel: ObservableObject {
 
         /// Şifresiz kipte anahtar bulunamadıysa şifre sorulur.
         func needsPassword(mode: SSHMode) -> Bool { mode == .passwordless && candidate.identityFile == nil }
+
+        /// İşaretli satırda eklemeyi bekleten şey (tek cümle); nil: eklenebilir.
+        func waiting(mode: SSHMode) -> String? {
+            guard selected, availability == .selectable else { return nil }
+            switch key {
+            case .scanning, .notChecked: return "\(candidate.name) için sunucu kimliği alınıyor."
+            case .needsApproval: return "\(candidate.name) için kimlik onayı bekleniyor."
+            case .failed: return "\(candidate.name) sunucusuna ulaşılamadı."
+            case .mismatch, .revoked: return nil
+            case .verified, .approved: break
+            }
+            if needsPassword(mode: mode), password.isEmpty { return "\(candidate.name) için şifre bekleniyor." }
+            return nil
+        }
     }
 
     private let ssh: SSHModel
@@ -63,6 +79,10 @@ final class SSHImportModel: ObservableObject {
     }
 
     var selectedCount: Int { rows.filter { $0.selected && $0.availability == .selectable }.count }
+    /// "Ekle (N)": yalnız gerçekten eklenebilenler (kimliği doğrulanmış ve şifresi tamam).
+    var addableCount: Int { rows.filter { $0.selected && $0.availability == .selectable && $0.waiting(mode: mode) == nil }.count }
+    /// Eklemeyi bekleten ilk şey (düğmenin yanında tek cümle). Eklenebilen varken de eksik satır varsa söylenir.
+    var waitingSentence: String? { rows.compactMap { $0.waiting(mode: mode) }.first }
     var addedIDs: [UUID] { rows.compactMap(\.addedID) }
     var hasUnsavedChanges: Bool { step == .list && selectedCount > 0 }
 
@@ -126,6 +146,16 @@ final class SSHImportModel: ObservableObject {
             }
             guard !Task.isCancelled, let now = rows.firstIndex(where: { $0.id == name }), rows[now].selected else { return }
             rows[now].key = state
+            // Kaydedilemeyen satır: işaret kalkar, kutu kapanır, uyarı satırda durur.
+            switch state {
+            case .mismatch:
+                rows[now].availability = .blocked("Bu sunucunun kimliği, bu Mac'in hatırladığından farklı. Sunucu değişmiş ya da biri araya girmiş olabilir; kaydedilmez.")
+                rows[now].selected = false
+            case .revoked:
+                rows[now].availability = .blocked("Bu sunucunun anahtarı iptal edilmiş; kaydedilmez.")
+                rows[now].selected = false
+            default: break
+            }
         }
     }
 
@@ -149,7 +179,7 @@ final class SSHImportModel: ObservableObject {
         rows[index].error = nil
     }
 
-    /// known_hosts'ta kaydı olmayan sunucunun anahtarını kullanıcı onaylar.
+    /// Bu Mac'in daha önce görmediği sunucunun kimliğini kullanıcı onaylar.
     func approve(_ name: String) {
         guard let index = rows.firstIndex(where: { $0.id == name }), case .needsApproval(let keys) = rows[index].key else { return }
         rows[index].key = .approved(keys)
@@ -159,12 +189,12 @@ final class SSHImportModel: ObservableObject {
     // MARK: Ekleme
 
     func addSelected() {
-        guard !adding, selectedCount > 0 else { return }
+        guard !adding, addableCount > 0 else { return }
         adding = true
         failures = []
         Task {
             defer { adding = false }
-            for name in rows.filter({ $0.selected && $0.availability == .selectable }).map(\.id) {
+            for name in rows.filter({ $0.selected && $0.availability == .selectable && $0.waiting(mode: mode) == nil }).map(\.id) {
                 await add(name)
             }
             let added = addedIDs
@@ -190,10 +220,10 @@ final class SSHImportModel: ObservableObject {
         }
         guard let keys = row.key.savableKeys else {
             switch row.key {
-            case .scanning: return fail("Sunucu anahtarı alınıyor; bekleyin.")
-            case .needsApproval: return fail("Önce sunucu anahtarını onaylayın.")
-            case .mismatch, .revoked: return fail("Sunucu anahtarı kayıtla uyuşmuyor; kaydedilemez.")
-            default: return fail("Sunucu anahtarı alınamadı.")
+            case .scanning: return fail("Sunucu kimliği alınıyor; bekleyin.")
+            case .needsApproval: return fail("Önce sunucu kimliğini onaylayın.")
+            case .mismatch, .revoked: return fail("Sunucu kimliği uyuşmuyor; kaydedilemez.")
+            default: return fail("Sunucu kimliği alınamadı.")
             }
         }
 

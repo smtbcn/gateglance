@@ -43,7 +43,8 @@ struct ServerResultView: View {
                         ResultRow(title: failure.name, detail: failure.reason, outcome: .failure)
                     }
                 }
-                connectorGroup
+                // Deneme başarısızsa terminal adımı sonraya kalır; kutu gizlenir.
+                if !(anyFailed && !anyTrying) { connectorGroup }
             }
             .padding(.horizontal, 20)
             .padding(.top, 20)
@@ -52,6 +53,7 @@ struct ServerResultView: View {
             buttons
         }
         .frame(width: 480)
+        .background(Color.canvas)
     }
 
     private func resultRow(_ id: UUID) -> some View {
@@ -89,7 +91,10 @@ struct ServerResultView: View {
 
     // MARK: Düğmeler
 
-    /// Her adımda tek ana düğme: deneme başarısızsa "Yeniden dene", terminal bağlantısı yoksa "Kur", yoksa "Bitti".
+    private var firstFailedID: UUID? { ids.first { ssh.tryResults[$0]?.isSuccess == false } }
+
+    /// Her adımda tek ana düğme: deneme başarısızsa "Bilgileri düzelt" (kayıtlı sunucunun formu dolu açılır),
+    /// terminal bağlantısı yoksa "Kur", yoksa "Bitti".
     private var buttons: some View {
         HStack(spacing: Space.s) {
             if let back, !failures.isEmpty {
@@ -97,16 +102,18 @@ struct ServerResultView: View {
             }
             Spacer()
             if anyFailed && !anyTrying {
-                SecondaryButton(title: "Bitti", action: done)
-                PrimaryButton(title: "Yeniden dene") { ids.forEach { ssh.tryConnection($0) } }
-                    .keyboardShortcut(.defaultAction)
+                SecondaryButton(title: "Yeniden dene") { ids.forEach { ssh.tryConnection($0) } }
+                MainButton(title: "Bilgileri düzelt") {
+                    if let id = firstFailedID { ssh.openEditor(id) }
+                    done()
+                }
+                .keyboardShortcut(.defaultAction)
             } else if connectorMissing {
                 SecondaryButton(title: "Sonra", action: done)
-                PrimaryButton(title: ssh.connectorBusy ? "Kuruluyor…" : "Kur") { ssh.installConnectorNow() }
+                MainButton(title: ssh.connectorBusy ? "Kuruluyor…" : "Kur", enabled: !ssh.connectorBusy) { ssh.installConnectorNow() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(ssh.connectorBusy)
             } else {
-                PrimaryButton(title: "Bitti", action: done).keyboardShortcut(.defaultAction)
+                MainButton(title: "Bitti", action: done).keyboardShortcut(.defaultAction)
             }
         }
         .padding(.horizontal, 20)

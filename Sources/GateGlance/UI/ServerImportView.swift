@@ -27,6 +27,7 @@ struct ServerImportView: View {
         }
         .textFieldStyle(.plain)
         .frame(width: 480)
+        .background(Color.canvas)
         .task { if model.step == .loading { await model.load() } }
     }
 
@@ -80,12 +81,22 @@ struct ServerImportView: View {
     private var footer: some View {
         VStack(spacing: 0) {
             RowDivider(inset: 0)
-            HStack {
-                Spacer()
+            HStack(spacing: Space.m) {
+                if let waiting = model.waitingSentence {
+                    Label {
+                        Text(waiting).foregroundStyle(Color.secondaryText).fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.toneWarning)
+                    }
+                    .font(.caption12)
+                    .accessibilityElement(children: .combine)
+                }
+                Spacer(minLength: 0)
                 SecondaryButton(title: "Vazgeç") { model.close() }.keyboardShortcut(.cancelAction)
-                PrimaryButton(title: model.adding ? "Ekleniyor…" : "Ekle (\(model.selectedCount))") { model.addSelected() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(model.selectedCount == 0 || model.adding)
+                MainButton(title: model.adding ? "Ekleniyor…" : "Ekle (\(model.addableCount))", enabled: model.addableCount > 0 && !model.adding) {
+                    model.addSelected()
+                }
+                .keyboardShortcut(.defaultAction)
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
@@ -98,6 +109,7 @@ private struct ImportRowView: View {
     let row: SSHImportModel.Row
 
     private var selectable: Bool { row.availability == .selectable }
+    private var isBlocked: Bool { if case .blocked = row.availability { return true } else { return false } }
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -115,7 +127,7 @@ private struct ImportRowView: View {
         .padding(.horizontal, Metrics.cardPadding)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .opacity(selectable || row.availability == .added ? 1 : 0.55)
+        .opacity(selectable || row.availability == .added || isBlocked ? 1 : 0.55)
         .accessibilityElement(children: .contain)
     }
 
@@ -130,8 +142,13 @@ private struct ImportRowView: View {
             if !row.candidate.host.isEmpty {
                 Text(row.candidate.target).font(.system(size: 12)).foregroundStyle(Color.secondaryText).lineLimit(1).truncationMode(.middle)
             }
-            if case .unsupported(let reason) = row.availability {
+            switch row.availability {
+            case .unsupported(let reason):
                 Text(reason).font(.system(size: 12)).foregroundStyle(Color.secondaryText).fixedSize(horizontal: false, vertical: true)
+            case .blocked(let reason):
+                NoticeBox(kind: .error, text: reason).padding(.top, 4)
+            default:
+                EmptyView()
             }
         }
     }
@@ -164,24 +181,24 @@ private struct ImportRowView: View {
         case .scanning:
             note("Parmak izi alınıyor…", symbol: "ellipsis.circle", tint: Color.secondaryText)
         case .verified:
-            note("Bugün kullandığın sunucu, anahtarı aynı.", symbol: "checkmark.circle.fill", tint: StatusTone.good.icon)
+            note("Bugün kullandığınız sunucu, kimliği aynı.", symbol: "checkmark.circle.fill", tint: StatusTone.good.icon)
         case .approved:
             note("Parmak izi onaylandı.", symbol: "checkmark.circle.fill", tint: StatusTone.good.icon)
         case .needsApproval(let keys):
             VStack(alignment: .leading, spacing: 6) {
-                note("Bu sunucu known_hosts'unuzda yok. Parmak izini sunucu yöneticisiyle karşılaştırın.", symbol: "questionmark.circle.fill", tint: StatusTone.warning.icon)
+                note("Bu Mac bu sunucuya daha önce bağlanmamış. Parmak izini sunucu yöneticisiyle karşılaştırın.", symbol: "questionmark.circle.fill", tint: StatusTone.warning.icon)
                 if let key = SSHPaste.primary(keys) {
                     Text(key.fingerprint)
                         .font(.system(size: 11, design: .monospaced))
                         .textSelection(.enabled)
                         .fixedSize()
                 }
-                Button("Parmak izini onayla") { model.approve(row.id) }.buttonStyle(.action)
+                Button("Kimliği onayla") { model.approve(row.id) }.buttonStyle(.action)
             }
         case .mismatch:
-            NoticeBox(kind: .error, text: "Sunucunun anahtarı known_hosts'takinden farklı. Sunucu değişmiş ya da biri araya girmiş olabilir; kaydedilemez.")
+            NoticeBox(kind: .error, text: "Bu sunucunun kimliği, bu Mac'in hatırladığından farklı. Sunucu değişmiş ya da biri araya girmiş olabilir; kaydedilmez.")
         case .revoked:
-            NoticeBox(kind: .error, text: "Bu anahtar known_hosts'ta iptal edilmiş (@revoked); kaydedilemez.")
+            NoticeBox(kind: .error, text: "Bu sunucunun anahtarı iptal edilmiş; kaydedilmez.")
         case .failed(let message):
             VStack(alignment: .leading, spacing: 6) {
                 note(message, symbol: "exclamationmark.circle.fill", tint: .red)
@@ -216,15 +233,5 @@ private struct ImportRowView: View {
             Text(text).font(.system(size: 12)).foregroundStyle(Color.secondaryText).fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
-    }
-}
-
-private extension View {
-    /// Satır içi giriş alanı: çerçeveli kutu (kendi satırındaki etiketsiz alanlar yazı gibi görünmesin).
-    func inputBox() -> some View {
-        padding(.horizontal, 8)
-            .frame(minHeight: 28)
-            .background(RoundedRectangle(cornerRadius: Radius.s, style: .continuous).fill(Color.canvas))
-            .overlay(RoundedRectangle(cornerRadius: Radius.s, style: .continuous).strokeBorder(Color.controlBorder, lineWidth: 1))
     }
 }

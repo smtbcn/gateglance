@@ -29,6 +29,7 @@ struct ServerEditorView: View {
         }
         .textFieldStyle(.plain)
         .frame(width: 480)
+        .background(Color.canvas)
         .quickAnimation(reduceMotion, value: model.step)
         .quickAnimation(reduceMotion, value: model.advancedOpen)
         .onDrop(of: [UTType.fileURL], isTargeted: nil) { providers in
@@ -73,25 +74,44 @@ struct ServerEditorView: View {
     private var chooseStep: some View {
         VStack(spacing: 0) {
             page {
-                Text("Sunucu bilgisini nasıl vereceksiniz?").font(.system(size: 15, weight: .semibold))
+                Text("Sunucu bilgisini nasıl vereceksiniz?").font(.headline15)
                 HStack(alignment: .top, spacing: 10) {
-                    ChoiceCard(systemImage: "doc.on.clipboard", title: "Yapıştır", detail: "IP, kullanıcı ve şifre ya da ssh komutu", isSelected: true) {
-                        model.pasteFromPasteboard()
+                    ChoiceCard(systemImage: "doc.on.clipboard", title: "Yapıştır", detail: "IP, kullanıcı ve şifre ya da ssh komutu", isSelected: model.pasteChosen) {
+                        model.choosePaste()
                     }
                     ChoiceCard(systemImage: "macbook", title: "Bu Mac'ten al", detail: "ssh ayarınızdaki sunucular") {
                         model.openImport()
+                        model.close()
                     }
                     ChoiceCard(systemImage: "keyboard", title: "Elle", detail: "Alanları kendiniz doldurun") {
                         model.startManually()
                     }
                 }
-                PasteBox(text: $model.pasteText) { model.applyTypedPaste() }
+                if model.pasteChosen {
+                    PasteBox(text: $model.pasteText) { model.applyTypedPaste() }
+                } else {
+                    Text("Bilgiyi kopyaladıysanız ⌘V ile yapıştırın; ekran dolar.")
+                        .font(.caption12)
+                        .foregroundStyle(Color.secondaryText)
+                }
             }
             footerBar {
                 SecondaryButton(title: "Vazgeç") { model.close() }.keyboardShortcut(.cancelAction)
-                PrimaryButton(title: "Devam") { model.applyTypedPaste() }
+                if model.pasteChosen {
+                    MainButton(title: "Devam", enabled: !model.pasteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                        model.applyTypedPaste()
+                    }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(model.pasteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .background {
+            // Kutu görünmüyorken ⌘V ekran açılır açılmaz çalışır; pano yalnız bu tuşa basınca okunur.
+            if !model.pasteChosen {
+                Button("") { model.choosePaste() }
+                    .keyboardShortcut("v", modifiers: .command)
+                    .opacity(0)
+                    .accessibilityHidden(true)
             }
         }
     }
@@ -118,36 +138,45 @@ struct ServerEditorView: View {
         !model.pastedSummary || model.asking.contains(field) || model.uncertain.contains(field)
     }
 
-    private func checkNote(_ field: SSHField) -> String? {
-        model.uncertain.contains(field) ? "Kontrol edin" : nil
+    private func readonly(_ text: String) -> some View {
+        Text(text)
+            .font(.body13)
+            .foregroundStyle(Color.secondaryText)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .padding(.horizontal, 8)
+            .frame(minHeight: 28, alignment: .leading)
     }
 
     private var serverGroup: some View {
         PanelGroup(title: "Sunucu") {
-            FormRow(
+            FieldRow(
                 label: "Kısa ad", error: model.errors[.alias],
                 helper: model.aliasWarning ?? "Terminalde: \(SSHPresentation.exampleCommand(alias: model.form.alias))"
             ) {
                 TextField("", text: bind(\.alias, .alias), prompt: Text("sunucu1"))
+                    .inputBox()
                     .accessibilityLabel("Kısa ad")
             }
             RowDivider()
             if isInput(.host) {
-                FormRow(label: "Adres", error: model.errors[.host], helper: checkNote(.host)) {
+                FieldRow(label: "Adres", error: model.errors[.host], check: model.uncertain.contains(.host)) {
                     TextField("", text: bind(\.host, .host), prompt: Text("sunucu1.example.com"))
+                        .inputBox()
                         .accessibilityLabel("Adres")
                 }
             } else {
-                ValueRow(title: "Adres", value: model.form.host)
+                FieldRow(label: "Adres") { readonly(model.form.host) }
             }
             RowDivider()
             if isInput(.username) {
-                FormRow(label: "Kullanıcı adı", error: model.errors[.username], helper: checkNote(.username)) {
+                FieldRow(label: "Kullanıcı adı", error: model.errors[.username], check: model.uncertain.contains(.username)) {
                     TextField("", text: bind(\.username, .username), prompt: Text("deneme"))
+                        .inputBox()
                         .accessibilityLabel("Kullanıcı adı")
                 }
             } else {
-                ValueRow(title: "Kullanıcı adı", value: model.form.username)
+                FieldRow(label: "Kullanıcı adı") { readonly(model.form.username) }
             }
         }
     }
@@ -156,8 +185,8 @@ struct ServerEditorView: View {
 
     private var loginGroup: some View {
         PanelGroup(title: "Giriş") {
-            if !model.pastedSummary || model.asking.contains(.password) || model.uncertain.contains(.password) || model.authKind == .privateKey {
-                FormRow(label: "Tür") {
+            if !model.pastedSummary || model.asking.contains(.password) && model.password.isEmpty || model.authKind == .privateKey {
+                FieldRow(label: "Tür") {
                     Picker("Tür", selection: Binding(get: { model.authKind }, set: { model.selectAuthKind($0) })) {
                         Text("Şifre").tag(SSHAuthKind.password)
                         Text("Özel anahtar").tag(SSHAuthKind.privateKey)
@@ -186,13 +215,14 @@ struct ServerEditorView: View {
     private var passwordRows: some View {
         if model.pastedSummary, !model.asking.contains(.password), !model.uncertain.contains(.password), !model.password.isEmpty {
             // Şifre kapalı gösterilir; metin kutusu yok.
-            ValueRow(title: "Şifre", value: String(repeating: "•", count: 8))
+            FieldRow(label: "Şifre") { readonly(String(repeating: "•", count: 8)) }
         } else {
-            FormRow(label: "Şifre", error: model.errors[.password], helper: checkNote(.password)) {
+            FieldRow(label: "Şifre", error: model.errors[.password], check: model.uncertain.contains(.password)) {
                 SecureField("", text: Binding(
                     get: { model.password },
                     set: { model.password = $0; model.clearError(.password) }
                 ), prompt: Text(model.storedPassword && !model.removePassword ? "Kayıtlı, değiştirmek için yazın" : "Şifre"))
+                    .inputBox()
                     .accessibilityLabel("Şifre")
                     .disabled(model.removePassword)
             }
@@ -205,7 +235,7 @@ struct ServerEditorView: View {
 
     @ViewBuilder
     private var keyRows: some View {
-        FormRow(
+        FieldRow(
             label: "Özel anahtar", error: model.errors[.privateKey],
             helper: model.errors[.privateKey] != nil ? nil
                 : (model.storedPrivateKey ? "Değiştirmek için yeni dosya seçin. Dosyanın içeriği kasaya yazılır." : "Dosyayı pencereye bırakın, seçin ya da metni yapıştırın.")
@@ -257,8 +287,9 @@ struct ServerEditorView: View {
 
     private var advancedGroup: some View {
         DisclosureSection("Gelişmiş", isOpen: $model.advancedOpen) {
-            FormRow(label: "Port", error: model.errors[.port], helper: checkNote(.port)) {
+            FieldRow(label: "Port", error: model.errors[.port], check: model.uncertain.contains(.port)) {
                 TextField("", text: bind(\.port, .port), prompt: Text("22"))
+                    .inputBox()
                     .accessibilityLabel("Port")
             }
             RowDivider()
@@ -271,11 +302,12 @@ struct ServerEditorView: View {
             }
             if model.authKind == .privateKey {
                 RowDivider()
-                FormRow(label: "Anahtar parolası", error: model.errors[.passphrase]) {
+                FieldRow(label: "Anahtar parolası", error: model.errors[.passphrase]) {
                     SecureField("", text: Binding(
                         get: { model.passphrase },
                         set: { model.passphrase = $0; model.clearError(.passphrase) }
                     ), prompt: Text(model.storedPassphrase && !model.removePassphrase ? "Kayıtlı, değiştirmek için yazın" : "Yoksa boş bırakın"))
+                        .inputBox()
                         .accessibilityLabel("Anahtar parolası")
                         .disabled(model.removePassphrase || model.removePrivateKey)
                 }
@@ -285,7 +317,7 @@ struct ServerEditorView: View {
                 }
             }
             RowDivider()
-            FormRow(
+            FieldRow(
                 label: "VPN", helper: model.vpnProfiles.isEmpty
                     ? "VPN profili yok."
                     : "İsteğe bağlı. Kapalıyken panelde “VPN kapalı” yazar."
@@ -310,7 +342,7 @@ struct ServerEditorView: View {
     /// Var olan sunucuda onaylı anahtarın durumu; yeniden almak parmak izi adımını açar.
     private var hostKeyRow: some View {
         let keys = model.hostKeys
-        return FormRow(
+        return FieldRow(
             label: "Sunucu anahtarı", error: model.errors[.hostKeys],
             helper: keys.isEmpty && model.errors[.hostKeys] == nil && model.mode == .passwordless ? "Şifresiz kip için onaylı anahtar gerekir." : nil
         ) {
@@ -364,7 +396,10 @@ struct ServerEditorView: View {
                     EmptyView()
                 }
             case .scanning:
-                Text("Sunucudan parmak izi alınıyor…").font(.system(size: 13)).foregroundStyle(Color.secondaryText)
+                HStack(spacing: Space.s) {
+                    BusyRing(color: .toneProgress, lineWidth: 2).frame(width: 16, height: 16)
+                    Text("\(model.endpoint.host) sunucusunun kimliği alınıyor…").font(.body13).foregroundStyle(Color.secondaryText)
+                }
             case .failed(let message):
                 NoticeBox(kind: .error, text: message)
             case .done(_, let comparison):
@@ -376,7 +411,7 @@ struct ServerEditorView: View {
                     if model.fingerprintRefusal == nil {
                         VStack(alignment: .leading, spacing: Space.xs) {
                             Text("Bu sunucuya ilk kez bağlanılıyor.").font(.headline15)
-                            Text("Bilgiyi verenden parmak izi aldıysan karşılaştır.")
+                            Text("Bilgiyi verenden parmak izi aldıysanız karşılaştırın.")
                                 .font(.body13)
                                 .foregroundStyle(Color.secondaryText)
                         }
@@ -387,7 +422,7 @@ struct ServerEditorView: View {
                 case .changed(let old, let new):
                     NoticeBox(
                         kind: .warning,
-                        text: "Sunucunun anahtarı değişmiş. Sunucu yeniden kurulmuş olabilir ya da biri araya girmiş olabilir. Yöneticisiyle doğrulamadan onaylamayın."
+                        text: "Bu sunucunun kimliği, kayıtlı olandan farklı. Sunucu yeniden kurulmuş olabilir ya da biri araya girmiş olabilir. Yöneticisiyle doğrulamadan onaylamayın."
                     )
                     HStack(alignment: .top, spacing: Metrics.cardPadding) {
                         keyColumn(title: "Eski", keys: SSHPaste.primary(old).map { [$0] } ?? [])
@@ -434,25 +469,28 @@ struct ServerEditorView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// Ana düğme her zaman güvenli seçenektir; "Vazgeç" hiçbir yerde ana düğme olmaz.
     private var fingerprintFooter: some View {
         footerBar {
             switch model.scan {
             case .scanning:
-                Button("Vazgeç") { model.cancelScan() }.keyboardShortcut(.cancelAction).buttonStyle(.actionProminent)
+                SecondaryButton(title: "Vazgeç") { model.cancelScan() }.keyboardShortcut(.cancelAction)
             case .failed:
-                Button("Geri") { model.cancelScan() }.keyboardShortcut(.cancelAction).buttonStyle(.action)
-                Button("Yeniden dene") { model.scanHostKeys() }.buttonStyle(.actionProminent)
+                SecondaryButton(title: "Geri") { model.cancelScan() }.keyboardShortcut(.cancelAction)
+                PrimaryButton(title: "Yeniden dene") { model.scanHostKeys() }.keyboardShortcut(.defaultAction)
             case .done(_, .changed):
-                // Değişmiş anahtar: güvenli seçenek (vazgeç) vurgulu, onay sade.
-                Button("Yeni anahtarı onayla") { model.approveFingerprint() }.buttonStyle(.action)
-                Button("Vazgeç") { model.cancelScan() }.keyboardShortcut(.cancelAction).buttonStyle(.actionProminent)
+                // Değişmiş anahtar: ana düğme yok. "Vazgeç" nötr ve Enter'ın varsayılanı; onay ikincil, uyarı tonunda.
+                WarningButton(title: "Yeni anahtarı onayla") { model.approveFingerprint() }
+                SecondaryButton(title: "Vazgeç") { model.cancelScan() }
+                    .keyboardShortcut(.defaultAction)
             case .done where model.fingerprintRefusal != nil:
-                Button("Geri") { model.cancelScan() }.keyboardShortcut(.defaultAction).buttonStyle(.actionProminent)
+                SecondaryButton(title: "Geri") { model.cancelScan() }.keyboardShortcut(.defaultAction)
             case .done:
-                Button("Geri") { model.cancelScan() }.keyboardShortcut(.cancelAction).buttonStyle(.action)
-                Button("Devam et") { model.approveFingerprint() }.keyboardShortcut(.defaultAction).buttonStyle(.actionProminent).disabled(model.saving)
+                SecondaryButton(title: "Geri") { model.cancelScan() }.keyboardShortcut(.cancelAction)
+                MainButton(title: "Devam et", enabled: !model.saving) { model.approveFingerprint() }
+                    .keyboardShortcut(.defaultAction)
             case .idle:
-                Button("Geri") { model.cancelScan() }.keyboardShortcut(.cancelAction).buttonStyle(.actionProminent)
+                SecondaryButton(title: "Geri") { model.cancelScan() }.keyboardShortcut(.defaultAction)
             }
         }
     }
@@ -497,16 +535,13 @@ struct ServerEditorView: View {
                         .disabled(model.saving)
                 }
                 if model.pastedSummary {
-                    Button("Düzenle") { model.editPastedFields() }.buttonStyle(.action)
+                    Button("Metni düzenle") { model.editPastedFields() }.buttonStyle(.action)
                 }
                 Spacer()
-                Button("Vazgeç") { model.close() }
+                SecondaryButton(title: "Vazgeç") { model.close() }
                     .keyboardShortcut(.cancelAction)
-                    .buttonStyle(.action)
-                Button(model.isNew ? "Devam" : "Kaydet") { model.save() }
+                MainButton(title: model.isNew ? "Kaydet ve dene" : "Kaydet", enabled: !model.saving) { model.save() }
                     .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.actionProminent)
-                    .disabled(model.saving)
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)

@@ -64,6 +64,8 @@ final class SSHEditorModel: ObservableObject {
     @Published var pasteText = "" {
         didSet { if pasteText.count - oldValue.count > 1 { applyPaste() } }
     }
+    /// Yapıştır kartı seçildi ve pano boştu: yapıştırma kutusu görünür.
+    @Published private(set) var pasteChosen = false
     /// Yapıştırılan bilgilerden doldurulmuş özet görünümü (metin kutusu yok; yalnız eksikler sorulur).
     @Published private(set) var pastedSummary = false
     /// Ayrıştırıcının tahmin ettiği alanlar: "Kontrol edin".
@@ -286,6 +288,16 @@ final class SSHEditorModel: ObservableObject {
     /// Kutuya elle yazılan metni işler (Return ya da "Devam").
     func applyTypedPaste() {
         if !pasteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { applyPaste() }
+    }
+
+    /// "Yapıştır" kartı ya da ⌘V: pano doluysa ekran hemen dolar; boşsa yazmak için kutu açılır.
+    func choosePaste() {
+        if let text = readPasteboard(), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            pasteText = text
+            applyTypedPaste()
+        } else {
+            pasteChosen = true
+        }
     }
 
     func pasteFromPasteboard() {

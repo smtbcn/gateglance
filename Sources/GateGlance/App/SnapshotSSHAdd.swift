@@ -40,6 +40,11 @@ extension SnapshotMode {
         draw("sunucu-ekle-secim", chooser, ssh: chooserSSH)
         size("sunucu-ekle-secim", chooser, ssh: chooserSSH)
 
+        let typingSSH = sshModel([])
+        let typing = editor(ssh: typingSSH)
+        typing.choosePaste()
+        draw("sunucu-ekle-secim-yapistir", typing, ssh: typingSSH)
+
         // Yapıştır: tam bilgi, eksik bilgi.
         let fullSSH = sshModel([])
         let full = editor(ssh: fullSSH, paste: "10.20.30.40, deneme, gizli-sifre")
@@ -155,10 +160,16 @@ extension SnapshotMode {
             row(2, selected: true, key: .scanning),
             row(3, selected: false, availability: .unsupported("ProxyJump kullanıyor; GateGlance henüz desteklemiyor.")),
         ])
+        let blockedMismatch = "Bu sunucunun kimliği, bu Mac'in hatırladığından farklı. Sunucu değişmiş ya da biri araya girmiş olabilir; kaydedilmez."
         draw("ice-aktar-uyumsuz", rows: [
-            row(0, selected: true, key: .mismatch(known: SSHHostKeyComparison.display(stored: [PreviewSSHSamples.staleEd25519]), scanned: SSHHostKeyComparison.display(scanned: keys))),
-            row(1, selected: true, key: .revoked),
-            row(2, selected: true, key: .verified(keys), error: "Şifre gerekli."),
+            row(0, selected: false, key: .mismatch(known: [], scanned: []), availability: .blocked(blockedMismatch)),
+            row(1, selected: false, key: .revoked, availability: .blocked("Bu sunucunun anahtarı iptal edilmiş; kaydedilmez.")),
+            row(2, selected: true, key: .verified(keys), password: "x"),
+        ])
+        draw("ice-aktar-hazir", rows: [
+            row(0, selected: true, key: .verified(keys)),
+            row(1, selected: true, key: .approved(keys)),
+            row(2, selected: false),
         ])
         draw("ice-aktar-eklendi", rows: [row(0, selected: false, availability: .added), row(1, selected: false), row(2, selected: false)])
         draw("ice-aktar-bos", rows: [], problem: "~/.ssh/config bulunamadı. Sunucuyu yapıştırarak ya da elle ekleyebilirsiniz.")
