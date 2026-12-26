@@ -1,8 +1,9 @@
+import Darwin
 import XCTest
 @testable import GateGlanceCore
 
 final class TrafficMeterTests: XCTestCase {
-    private func record(_ name: String, up: Bool = true, rx: UInt32 = 0, tx: UInt32 = 0) -> InterfaceRecord {
+    private func record(_ name: String, up: Bool = true, rx: UInt64 = 0, tx: UInt64 = 0) -> InterfaceRecord {
         InterfaceRecord(name: name, isUp: up, bytesIn: rx, bytesOut: tx)
     }
 
@@ -38,39 +39,77 @@ final class TrafficMeterTests: XCTestCase {
         XCTAssertEqual(TunnelInterface.select([record("ppp0", up: false), record("ppp1")])?.name, "ppp1")
     }
 
-    // MARK: Toplama
+    // MARK: Ham yanıt ayrıştırma (IFMIB_IFDATA)
 
-    func testAccumulatorFirstSampleIsRaw() {
-        var accumulator = TrafficAccumulator()
-        XCTAssertEqual(accumulator.update(record("ppp0", rx: 1000, tx: 200)), TrafficReading(received: 1000, sent: 200))
+    /// Çekirdeğin döndüreceği biçimde bir `ifmibdata` tamponu.
+    private func rawReply(name: String, flags: UInt32 = UInt32(IFF_UP), rx: UInt64, tx: UInt64) -> [UInt8] {
+        var data = ifmibdata()
+        withUnsafeMutableBytes(of: &data.ifmd_name) { bytes in
+            for (index, byte) in name.utf8.prefix(bytes.count).enumerated() { bytes[index] = byte }
+        }
+        data.ifmd_flags = flags
+        data.ifmd_data.ifi_ibytes = rx
+        data.ifmd_data.ifi_obytes = tx
+        return withUnsafeBytes(of: &data) { Array($0) }
     }
 
-    func testAccumulatorAddsDeltas() {
-        var accumulator = TrafficAccumulator()
-        _ = accumulator.update(record("ppp0", rx: 1000, tx: 200))
-        XCTAssertEqual(accumulator.update(record("ppp0", rx: 1500, tx: 260)), TrafficReading(received: 1500, sent: 260))
+    private func parse(_ bytes: [UInt8], as name: String = "ppp0") -> InterfaceRecord? {
+        bytes.withUnsafeBytes { InterfaceCounters.parse($0, expectedName: name) }
     }
 
-    func testAccumulatorHandlesWraparound() {
-        var accumulator = TrafficAccumulator()
-        _ = accumulator.update(record("ppp0", rx: UInt32.max - 99, tx: 10))
-        let reading = accumulator.update(record("ppp0", rx: 50, tx: 30))
-        // 100 bayt (sarmaya kadar) + 50 bayt.
-        XCTAssertEqual(reading.received, UInt64(UInt32.max - 99) + 150)
-        XCTAssertEqual(reading.sent, 30)
+    func testParsesFullReply() {
+        let reply = rawReply(name: "ppp0", rx: 5_000_000_000, tx: 7)
+        XCTAssertEqual(parse(reply), InterfaceRecord(name: "ppp0", isUp: true, bytesIn: 5_000_000_000, bytesOut: 7))
     }
 
-    func testAccumulatorResetsWhenInterfaceChanges() {
-        var accumulator = TrafficAccumulator()
-        _ = accumulator.update(record("ppp0", rx: 9000, tx: 9000))
-        XCTAssertEqual(accumulator.update(record("ppp1", rx: 10, tx: 20)), TrafficReading(received: 10, sent: 20))
+    func testValuesAbove4GBAreKept() {
+        let big = UInt64(UInt32.max) * 3 + 123
+        let record = parse(rawReply(name: "ppp0", rx: big, tx: big + 1))
+        XCTAssertEqual(record?.bytesIn, big)
+        XCTAssertEqual(record?.bytesOut, big + 1)
+        // 64 bitin üst sınırı da bozulmadan okunur.
+        XCTAssertEqual(parse(rawReply(name: "ppp0", rx: .max, tx: .max))?.bytesIn, .max)
     }
 
-    func testAccumulatorReset() {
-        var accumulator = TrafficAccumulator()
-        _ = accumulator.update(record("ppp0", rx: 9000, tx: 9000))
-        accumulator.reset()
-        XCTAssertEqual(accumulator.update(record("ppp0", rx: 5, tx: 6)), TrafficReading(received: 5, sent: 6))
+    func testInterfaceDownFlag() {
+        XCTAssertEqual(parse(rawReply(name: "ppp0", flags: 0, rx: 1, tx: 2))?.isUp, false)
+    }
+
+    func testShortOrEmptyReplyIsRejected() {
+        let reply = rawReply(name: "ppp0", rx: 1, tx: 2)
+        XCTAssertNil(parse([]))
+        XCTAssertNil(parse([0]))
+        XCTAssertNil(parse(Array(reply.prefix(reply.count - 1))))
+        XCTAssertNil(parse(Array(reply.prefix(reply.count / 2))))
+        XCTAssertNotNil(parse(reply))
+    }
+
+    func testLongerReplyIsReadFromTheStart() {
+        // Fazladan bayt zararsızdır; okuma yalnız yapı kadarını kullanır.
+        XCTAssertEqual(parse(rawReply(name: "ppp0", rx: 9, tx: 8) + [0xFF, 0xFF, 0xFF])?.bytesIn, 9)
+    }
+
+    func testReplyForAnotherInterfaceIsRejected() {
+        XCTAssertNil(parse(rawReply(name: "ppp1", rx: 1, tx: 2), as: "ppp0"))
+        XCTAssertNil(parse(rawReply(name: "ppp0", rx: 1, tx: 2), as: "ppp"))
+    }
+
+    func testUnterminatedNameIsRejected() {
+        var reply = rawReply(name: "ppp0", rx: 1, tx: 2)
+        // Ad alanı (ilk IFNAMSIZ bayt) sonlandırıcısız dolu.
+        for index in 0..<Int(IFNAMSIZ) { reply[index] = UInt8(ascii: "p") }
+        XCTAssertNil(parse(reply, as: String(repeating: "p", count: Int(IFNAMSIZ))))
+        XCTAssertNil(parse(reply, as: "ppp0"))
+    }
+
+    func testGarbageNeverCrashes() {
+        var generator = SystemRandomNumberGenerator()
+        for length in [0, 1, 7, 64, MemoryLayout<ifmibdata>.size - 1, MemoryLayout<ifmibdata>.size, MemoryLayout<ifmibdata>.size + 9] {
+            for _ in 0..<50 {
+                let bytes = (0..<length).map { _ in UInt8.random(in: 0...255, using: &generator) }
+                _ = parse(bytes)
+            }
+        }
     }
 
     // MARK: Biçim
@@ -119,6 +158,13 @@ final class TrafficMeterTests: XCTestCase {
 
     func testSystemReaderSeesLoopback() {
         let records = SystemInterfaces.read()
-        XCTAssertTrue(records.contains { $0.name == "lo0" })
+        XCTAssertTrue(records.contains { $0.name == "lo0" && $0.isUp })
+    }
+
+    func testSystemReaderIsMonotonicOnLoopback() {
+        func loopback() -> InterfaceRecord? { SystemInterfaces.read().first { $0.name == "lo0" } }
+        guard let first = loopback(), let second = loopback() else { return XCTFail("lo0 okunamadı") }
+        XCTAssertGreaterThanOrEqual(second.bytesIn, first.bytesIn)
+        XCTAssertGreaterThanOrEqual(second.bytesOut, first.bytesOut)
     }
 }

@@ -62,22 +62,22 @@ private final class OnceContinuation: @unchecked Sendable {
 public final class XPCVPNService: VPNService, @unchecked Sendable {
     public let isSimulated = false
 
-    private let connection: NSXPCConnection
+    private let lock = NSLock()
+    private var connection: NSXPCConnection?
+    private var closed = false
+    private let makeConnection: @Sendable () -> NSXPCConnection?
     private let hub = StatusHub()
     private let authorizationProvider: @Sendable () async -> Data?
 
-    /// `connection` yeni oluşturulmuş olmalı; arayüzler burada kurulur ve bağlantı sürdürülür.
-    public init(connection: NSXPCConnection, authorizationProvider: @escaping @Sendable () async -> Data? = { nil }) {
-        self.connection = connection
+    /// `makeConnection` her çağrıda yeni oluşturulmuş bir bağlantı vermelidir; arayüzler burada kurulur ve bağlantı
+    /// sürdürülür. Yeniden bağlanmada eski bağlantı kapatılır, fabrikadan yenisi alınır.
+    public init(
+        makeConnection: @escaping @Sendable () -> NSXPCConnection?,
+        authorizationProvider: @escaping @Sendable () async -> Data? = { nil }
+    ) {
+        self.makeConnection = makeConnection
         self.authorizationProvider = authorizationProvider
-        connection.remoteObjectInterface = NSXPCInterface(with: HelperXPC.self)
-        connection.exportedInterface = NSXPCInterface(with: HelperClientXPC.self)
-        connection.exportedObject = ClientReceiver(hub: hub)
-        connection.interruptionHandler = { [weak self] in
-            // Yardımcı yeniden başlatıldıysa güncel durumu yeniden çek.
-            Task { await self?.pullStatus() }
-        }
-        connection.resume()
+        connection = install(makeConnection())
     }
 
     /// Üretim: mach hizmetine bağlanır. `requirement` varsa karşı tarafın imzası bu şarta uymalıdır
@@ -86,15 +86,67 @@ public final class XPCVPNService: VPNService, @unchecked Sendable {
         machServiceName: String = HelperServiceNames.main, requirement: String?,
         authorizationProvider: @escaping @Sendable () async -> Data? = { nil }
     ) {
-        let connection = NSXPCConnection(machServiceName: machServiceName, options: .privileged)
-        if let requirement {
-            guard SigningRequirement.isValid(requirement) else { return nil }
-            connection.setCodeSigningRequirement(requirement)
-        }
-        self.init(connection: connection, authorizationProvider: authorizationProvider)
+        if let requirement, !SigningRequirement.isValid(requirement) { return nil }
+        self.init(makeConnection: {
+            let connection = NSXPCConnection(machServiceName: machServiceName, options: .privileged)
+            if let requirement { connection.setCodeSigningRequirement(requirement) }
+            return connection
+        }, authorizationProvider: authorizationProvider)
     }
 
-    public func invalidate() { connection.invalidate() }
+    private func install(_ connection: NSXPCConnection?) -> NSXPCConnection? {
+        guard let connection else { return nil }
+        connection.remoteObjectInterface = NSXPCInterface(with: HelperXPC.self)
+        connection.exportedInterface = NSXPCInterface(with: HelperClientXPC.self)
+        connection.exportedObject = ClientReceiver(hub: hub)
+        connection.interruptionHandler = { [weak self] in
+            // Yardımcı yeniden başlatıldıysa güncel durumu yeniden çek.
+            Task { await self?.pullStatus() }
+        }
+        connection.invalidationHandler = { [weak self, weak connection] in
+            // Bağlantı kalıcı olarak koptu (hizmet yok, imza şartı tutmadı). Yenisi yalnız `reconnect` ile kurulur.
+            guard let self, let connection, self.isCurrent(connection) else { return }
+            self.hub.publish(TunnelStatus(state: .failed(.helperMissing)))
+        }
+        connection.resume()
+        return connection
+    }
+
+    private func isCurrent(_ candidate: NSXPCConnection) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !closed && connection === candidate
+    }
+
+    private var isClosed: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return closed
+    }
+
+    /// Yeni bağlantıyı yerleştirir, eskisini döndürür.
+    private func replaceConnection(with fresh: NSXPCConnection?) -> NSXPCConnection? {
+        lock.lock()
+        defer { lock.unlock() }
+        let old = connection
+        connection = fresh
+        return old
+    }
+
+    private var currentConnection: NSXPCConnection? {
+        lock.lock()
+        defer { lock.unlock() }
+        return connection
+    }
+
+    public func invalidate() {
+        lock.lock()
+        closed = true
+        let old = connection
+        connection = nil
+        lock.unlock()
+        old?.invalidate()
+    }
 
     // MARK: VPNService
 
@@ -145,6 +197,21 @@ public final class XPCVPNService: VPNService, @unchecked Sendable {
         try? await call { $0.helperInfo(reply: $1) }
     }
 
+    /// Bağlantıyı baştan kurar, durumu çeker ve yardımcı yanıt verdi mi bildirir. Hiçbir bağlantı işi başlatmaz;
+    /// durum akışı aynı kalır, yeni durum ona gelir.
+    public func reconnect() async -> Bool {
+        guard !isClosed else { return false }
+        let fresh = install(makeConnection())
+        replaceConnection(with: fresh)?.invalidate()
+        do {
+            hub.publish(try await current())
+            return true
+        } catch {
+            hub.publish(TunnelStatus(state: .failed(.helperMissing)))
+            return false
+        }
+    }
+
     public func statusUpdates() async -> AsyncStream<TunnelStatus> {
         let initial = (try? await current()) ?? TunnelStatus(state: .failed(.helperMissing))
         return hub.subscribe(initial: initial)
@@ -165,6 +232,10 @@ public final class XPCVPNService: VPNService, @unchecked Sendable {
     ) async throws -> V {
         let data: Data = try await withCheckedThrowingContinuation { continuation in
             let once = OnceContinuation(continuation)
+            guard let connection = currentConnection else {
+                once.resume(.failure(VPNServiceError.helperUnavailable))
+                return
+            }
             let proxy = connection.remoteObjectProxyWithErrorHandler { _ in
                 once.resume(.failure(VPNServiceError.helperUnavailable))
             }

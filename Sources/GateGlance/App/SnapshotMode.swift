@@ -23,7 +23,7 @@ enum SnapshotMode {
         var noResponse = false
         var closeStuck = false
         var traffic: TrafficReading?
-        var notice: String?
+        var notice: CardNotice?
         var simulated = true
     }
 
@@ -71,7 +71,8 @@ enum SnapshotMode {
             PanelCase(name: "sertifika-onay", entries: two, status: { TunnelStatus(state: .failed(.certificateChanged(old: [digestOld], new: digestNew)), profileID: $0) }, pendingTrust: true),
             PanelCase(name: "sertifika-yeni-yok", entries: two, status: { TunnelStatus(state: .failed(.certificateChanged(old: [digestOld], new: nil)), profileID: $0) }),
             PanelCase(name: "disaridan", entries: two, status: { _ in TunnelStatus(state: .external, profileID: nil) }),
-            PanelCase(name: "yardimci-yok", entries: two, status: { _ in .off }, notice: VPNServiceError.helperUnavailable.message),
+            PanelCase(name: "yardimci-yok", entries: two, status: { _ in .off }, notice: .service(.helperUnavailable)),
+            PanelCase(name: "yardimci-kurulu-degil", entries: two, status: { TunnelStatus(state: .failed(.helperMissing), profileID: $0) }),
             PanelCase(name: "gercek-kip", entries: two, status: on, traffic: sampleTraffic, simulated: false),
         ]
 
@@ -132,6 +133,10 @@ enum SnapshotMode {
             let installed = VPNModel(service: service, entries: two, status: .off, helperInfo: HelperInfo(vaultKey: .secureEnclave), helperInstalled: true)
             write(SettingsView(settings: settings, loginItem: loginItem, model: installed).background(background), appearance: appearance,
                   to: outputURL.appendingPathComponent("ayarlar-yardimci-\(suffix).png"))
+
+            let fileKey = VPNModel(service: service, entries: two, status: .off, helperInfo: HelperInfo(vaultKey: .file), helperInstalled: true)
+            write(SettingsView(settings: settings, loginItem: loginItem, model: fileKey).background(background), appearance: appearance,
+                  to: outputURL.appendingPathComponent("ayarlar-anahtar-dosyada-\(suffix).png"))
 
             writeMenuBar(appearance: appearance, dark: dark, to: outputURL.appendingPathComponent("menubar-\(suffix).png"))
         }

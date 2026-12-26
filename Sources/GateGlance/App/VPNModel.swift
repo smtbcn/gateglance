@@ -15,7 +15,7 @@ final class VPNModel: ObservableObject {
     @Published var pendingTrust = false
     /// Kapanmayan tünel için "Zorla kapat" onayı.
     @Published var pendingForceClose = false
-    @Published var notice: String?
+    @Published var notice: CardNotice?
     /// Denetim adresi art arda 3 kez yanıt vermedi (tünel açık sayılmaya devam eder).
     @Published private(set) var noResponse = false
     /// Ayarlar için: kasa anahtarının türü (yardımcı yoksa nil).
@@ -39,9 +39,9 @@ final class VPNModel: ObservableObject {
     private let probe: @Sendable (String) async -> Bool
     private let lastProfile: LastProfileStore?
     private let interfaceReader: () -> [InterfaceRecord]
-    private var accumulator = TrafficAccumulator()
     private var meterTask: Task<Void, Never>?
     private var panelVisible = false
+    private var retryingHelper = false
 
     var isSimulated: Bool { service.isSimulated }
     private var helperInstalledOverride: Bool?
@@ -98,10 +98,12 @@ final class VPNModel: ObservableObject {
     func reload() async {
         do {
             entries = try await service.profiles()
+            // Yardımcı yanıt verdi: eski "ulaşılamadı" uyarısı geçersiz.
+            if notice?.isHelperUnavailable == true { notice = nil }
         } catch let error as VPNServiceError {
-            notice = error.message
+            notice = .service(error)
         } catch {
-            notice = "Profiller okunamadı."
+            notice = .text("Profiller okunamadı.")
         }
     }
 
@@ -154,7 +156,7 @@ final class VPNModel: ObservableObject {
         }
         switch status.state {
         case .external:
-            notice = VPNServiceError.externalActive.message
+            notice = .service(.externalActive)
         case .disconnecting:
             break
         case .connecting, .on:
@@ -177,9 +179,9 @@ final class VPNModel: ObservableObject {
             do {
                 try await service.connect(id: id)
             } catch let error as VPNServiceError {
-                notice = error.message
+                notice = .service(error)
             } catch {
-                notice = "Bağlanılamadı."
+                notice = .text("Bağlanılamadı.")
             }
         }
     }
@@ -195,9 +197,9 @@ final class VPNModel: ObservableObject {
             do {
                 try await service.forceClose()
             } catch let error as VPNServiceError {
-                notice = error.message
+                notice = .service(error)
             } catch {
-                notice = "Zorla kapatılamadı."
+                notice = .text("Zorla kapatılamadı.")
             }
         }
     }
@@ -205,6 +207,21 @@ final class VPNModel: ObservableObject {
     /// Uyanma ve ağ değişiminde yardımcıdan güncel durumu ister.
     func refresh() {
         Task { await service.refresh() }
+    }
+
+    /// Yardımcıyla bağlantıyı yeniden kurar, durumu ve profil listesini yeniler. VPN bağlamaz.
+    func retryHelper() {
+        guard !retryingHelper else { return }
+        retryingHelper = true
+        Task {
+            defer { retryingHelper = false }
+            if await service.reconnect() {
+                await reload()  // Başarılıysa "ulaşılamadı" uyarısını da kaldırır.
+                await loadHelperInfo()
+            } else {
+                notice = .service(.helperUnavailable)
+            }
+        }
     }
 
     func confirmSwitch() {
@@ -228,9 +245,9 @@ final class VPNModel: ObservableObject {
                 await reload()
                 try await service.connect(id: id)
             } catch let error as VPNServiceError {
-                notice = error.message
+                notice = .service(error)
             } catch {
-                notice = "Parmak izi kaydedilemedi."
+                notice = .text("Parmak izi kaydedilemedi.")
             }
         }
     }
@@ -311,7 +328,6 @@ final class VPNModel: ObservableObject {
         guard panelVisible, status.state.isOn else {
             meterTask?.cancel()
             meterTask = nil
-            accumulator.reset()
             if traffic != nil { traffic = nil }
             return
         }
@@ -333,9 +349,9 @@ final class VPNModel: ObservableObject {
         if service.isSimulated {
             reading = SimulatedTraffic.reading(since: since, now: current)
         } else if let record = TunnelInterface.select(interfaceReader()) {
-            reading = accumulator.update(record)
+            // Arayüz tünelle birlikte doğar; sayaçlar 64 bittir, toplama gerekmez.
+            reading = TrafficReading(received: record.bytesIn, sent: record.bytesOut)
         } else {
-            accumulator.reset()
             reading = nil
         }
         if traffic != reading { traffic = reading }

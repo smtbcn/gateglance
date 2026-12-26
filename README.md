@@ -25,13 +25,14 @@ yazılmaz. Yardımcı kurulunca uygulama otomatik olarak ona bağlanır.
     "Bağlı değil", "Koptu", "Şifre kabul edilmedi" gibi), altında profil adı, sağda anahtar. Kartta etkin
     profil görünür; yoksa son kullanılan (yalnız kimliği saklanır), o da yoksa ilk profil.
   - **Süre, İndirilen, Yüklenen:** bağlıyken kartta üç sütun. Süre dakika çözünürlüğündedir (ilk dakika
-    "az önce"). Sayaçlar yalnız GateGlance'in kendi tünelinin ppp arayüzünden okunur (`getifaddrs`, kök
-    gerekmez) ve yalnız panel açıkken 2 saniyede bir yenilenir; panel kapalıyken ölçüm yapılmaz. Tek bir
+    "az önce"). Sayaçlar yalnız GateGlance'in kendi tünelinin ppp arayüzünden okunur (`sysctl` `IFMIB_IFDATA`,
+    64 bit, kök gerekmez; `getifaddrs` root olmayan süreçte 4 GB'ta başa sarar ve 1 KB'a yuvarlar) ve yalnız
+    panel açıkken 2 saniyede bir yenilenir; panel kapalıyken ölçüm yapılmaz. Tek bir
     açık ppp arayüzü yoksa (hiç ya da birden çok) İndirilen ve Yüklenen sütunları gizlenir. Deneme kipinde
-    sahte değer gösterilir. Çekirdek sayaçları 32 bittir; sarma payı toplanır, ama panel kapalıyken 4 GB'tan
-    fazla trafik geçerse sayı eksik kalabilir.
-  - **Sorun aynı kartta:** başlık durumu söyler, altında tek cümle, bir ana düğme ve "Gizle". Sertifika
-    karşılaştırması, zorla kapatma onayı ve profil geçiş onayı da kartın içinde açılır.
+    sahte değer gösterilir.
+  - **Sorun aynı kartta:** başlık durumu söyler, altında tek cümle, bir ana düğme ve "Gizle". Yardımcıya
+    ulaşılamazsa ana düğme "Yeniden dene"dir: bağlantıyı yeniden kurar, durumu ve profil listesini yeniler,
+    VPN bağlamaz. Sertifika karşılaştırması, zorla kapatma onayı ve profil geçiş onayı da kartın içinde açılır.
   - **Diğer VPN'ler:** başlığın sağında + düğmesi; satırlar ince ayraçlı tek yuvarlatılmış grupta
     (simge, ad, anahtar). Satıra tıklamak ya da klavyeyle seçmek profili düzenler; kalem üzerine gelince
     ve klavye odağında görünür. Adres ve kullanıcı adı panelde gösterilmez. "Sunucular" grubu SSH

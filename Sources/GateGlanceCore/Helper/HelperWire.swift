@@ -11,7 +11,7 @@ public enum VaultKeyKind: String, Codable, Sendable {
     public var label: String {
         switch self {
         case .secureEnclave: return "Secure Enclave"
-        case .file: return "Dosya (yalnız root okuyabilir)"
+        case .file: return "Dosya"
         case .notCreated: return "Henüz oluşturulmadı"
         }
     }

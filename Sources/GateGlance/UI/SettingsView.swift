@@ -23,6 +23,10 @@ struct SettingsView: View {
                     statusRow(symbol: "checkmark.circle.fill", tone: .good, title: "Yardımcı kurulu")
                     RowDivider()
                     ValueRow(title: "Kasa anahtarı", value: model.helperInfo?.vaultKey.label ?? "okunamadı")
+                    if model.helperInfo?.vaultKey == .file {
+                        RowDivider()
+                        warningRow("Secure Enclave kullanılamadı. Anahtar bu Mac'in diskinde, root'a ait bir dosyada duruyor.")
+                    }
                 } else {
                     statusRow(symbol: "exclamationmark.triangle.fill", tone: .warning, title: "Yardımcı kurulu değil")
                     RowDivider()
@@ -46,6 +50,24 @@ struct SettingsView: View {
         .padding(20)
         .frame(width: 400)
         .task { await model.loadHelperInfo() }
+    }
+
+    private func warningRow(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(StatusTone.warning.icon)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(.system(size: 12))
+                .foregroundStyle(Color.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Metrics.cardPadding)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Uyarı. \(text)")
     }
 
     private func statusRow(symbol: String, tone: StatusTone, title: String) -> some View {

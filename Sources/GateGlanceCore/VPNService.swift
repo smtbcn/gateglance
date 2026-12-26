@@ -54,6 +54,9 @@ public protocol VPNService: Sendable {
     func forceClose() async throws
     /// Uyanma ve ağ değişiminde: süreç ve dışarıdan açık VPN yeniden denetlenir.
     func refresh() async
+    /// Yardımcıyla bağlantıyı baştan kurar ve durumu yeniler; yardımcı yanıt verdiyse true. Hiçbir VPN bağlantısı açmaz.
+    /// Durum akışı aynı kalır, yeni durum ona gelir.
+    func reconnect() async -> Bool
     /// Yardımcı bilgisi (kasa anahtarı türü). Sahte hizmette nil.
     func helperInfo() async -> HelperInfo?
     /// İlk değer güncel durumdur; sonra değişiklikler gelir.
@@ -63,5 +66,6 @@ public protocol VPNService: Sendable {
 extension VPNService {
     public func forceClose() async throws {}
     public func refresh() async {}
+    public func reconnect() async -> Bool { true }
     public func helperInfo() async -> HelperInfo? { nil }
 }

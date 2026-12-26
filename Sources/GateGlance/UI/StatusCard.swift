@@ -238,7 +238,12 @@ struct StatusCard: View {
                 primary("Yeniden dene") { model.connect(entry.id) }
                 secondary("Gizle") { model.disconnect() }
             }
-        case .otpRequired, .helperMissing:
+        case .helperMissing:
+            HStack {
+                primary("Yeniden dene") { model.retryHelper() }
+                secondary("Gizle") { model.disconnect() }
+            }
+        case .otpRequired:
             secondary("Gizle") { model.disconnect() }
         case .certificateChanged:
             EmptyView()
@@ -312,10 +317,17 @@ struct StatusCard: View {
         }
     }
 
-    private func noticeBlock(_ notice: String) -> some View {
+    private func noticeBlock(_ notice: CardNotice) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            sentence(notice)
-            secondary("Gizle") { model.notice = nil }
+            sentence(notice.message)
+            if notice.isHelperUnavailable {
+                HStack {
+                    primary("Yeniden dene") { model.retryHelper() }
+                    secondary("Gizle") { model.notice = nil }
+                }
+            } else {
+                secondary("Gizle") { model.notice = nil }
+            }
         }
     }
 }

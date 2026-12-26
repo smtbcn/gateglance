@@ -15,6 +15,11 @@ private final class StatusLog: @unchecked Sendable {
     var all: [TunnelStatus] { lock.lock(); defer { lock.unlock() }; return items }
 }
 
+private struct EndpointBox: @unchecked Sendable {
+    let value: NSXPCListenerEndpoint
+    init(_ value: NSXPCListenerEndpoint) { self.value = value }
+}
+
 private final class Flag: @unchecked Sendable {
     private let lock = NSLock()
     private var value = false
@@ -68,7 +73,8 @@ final class XPCTests: XCTestCase {
     }
 
     private func client(_ listener: NSXPCListener, authorization: Data? = nil) -> XPCVPNService {
-        let client = XPCVPNService(connection: NSXPCConnection(listenerEndpoint: listener.endpoint), authorizationProvider: { authorization })
+        let endpoint = EndpointBox(listener.endpoint)
+        let client = XPCVPNService(makeConnection: { NSXPCConnection(listenerEndpoint: endpoint.value) }, authorizationProvider: { authorization })
         clients.append(client)
         return client
     }

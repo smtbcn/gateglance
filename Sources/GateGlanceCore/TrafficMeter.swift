@@ -1,14 +1,14 @@
 import Darwin
 import Foundation
 
-/// Bir ağ arayüzünün sayaç kaydı (`getifaddrs` / `if_data`). Sayaçlar çekirdekte 32 bittir.
+/// Bir ağ arayüzünün 64 bitlik sayaç kaydı (`IFMIB_IFDATA` / `if_data64`).
 public struct InterfaceRecord: Equatable, Sendable {
     public var name: String
     public var isUp: Bool
-    public var bytesIn: UInt32
-    public var bytesOut: UInt32
+    public var bytesIn: UInt64
+    public var bytesOut: UInt64
 
-    public init(name: String, isUp: Bool, bytesIn: UInt32, bytesOut: UInt32) {
+    public init(name: String, isUp: Bool, bytesIn: UInt64, bytesOut: UInt64) {
         self.name = name
         self.isUp = isUp
         self.bytesIn = bytesIn
@@ -41,56 +41,47 @@ public struct TrafficReading: Equatable, Sendable {
     }
 }
 
-/// 32 bitlik çekirdek sayaçlarını 64 bitte toplar; sayaç başa sararsa farkı doğru ekler.
-/// Arayüz adı değişirse (yeni tünel) sıfırdan başlar.
-public struct TrafficAccumulator: Equatable, Sendable {
-    private var interface: String?
-    private var lastIn: UInt32 = 0
-    private var lastOut: UInt32 = 0
-    private var totalIn: UInt64 = 0
-    private var totalOut: UInt64 = 0
-
-    public init() {}
-
-    public mutating func reset() { self = TrafficAccumulator() }
-
-    public mutating func update(_ record: InterfaceRecord) -> TrafficReading {
-        if interface != record.name {
-            self = TrafficAccumulator()
-            interface = record.name
-            totalIn = UInt64(record.bytesIn)
-            totalOut = UInt64(record.bytesOut)
-        } else {
-            // Sararsa `&-` doğru farkı verir (32 bit işaretsiz aritmetik).
-            totalIn += UInt64(record.bytesIn &- lastIn)
-            totalOut += UInt64(record.bytesOut &- lastOut)
-        }
-        lastIn = record.bytesIn
-        lastOut = record.bytesOut
-        return TrafficReading(received: totalIn, sent: totalOut)
+/// `sysctl(IFMIB_IFDATA)` yanıtı (`ifmibdata`) ayrıştırıcısı. Tamponun uzunluğu ve adı denetlenir; bozuk ya da
+/// kısa yanıttan sayı üretilmez.
+///
+/// Neden bu yol: root olmayan süreçte `getifaddrs` ve `sysctl(NET_RT_IFLIST2)` sayaçları 32 bite kesip 1 KB'a
+/// yuvarlar (4 GB'ı aşan arayüzde baştan başlar). `IFMIB_IFDATA` / `IFDATA_GENERAL` tam 64 bit ve bayt hassasiyetiyle
+/// verir (macOS 27'de ölçüldü, `netstat -ib` ile aynı).
+public enum InterfaceCounters {
+    /// `bytes` tam bir `ifmibdata` taşımıyorsa ya da içindeki ad `expectedName` değilse nil.
+    public static func parse(_ bytes: UnsafeRawBufferPointer, expectedName: String) -> InterfaceRecord? {
+        guard bytes.count >= MemoryLayout<ifmibdata>.size else { return nil }
+        let data = bytes.loadUnaligned(as: ifmibdata.self)
+        let nameBytes = withUnsafeBytes(of: data.ifmd_name) { Array($0) }
+        // Ad sonlandırılmış olmalı; sonlandırıcı yoksa yanıt bozuktur.
+        guard let end = nameBytes.firstIndex(of: 0),
+              String(decoding: nameBytes[..<end], as: UTF8.self) == expectedName else { return nil }
+        return InterfaceRecord(
+            name: expectedName,
+            isUp: data.ifmd_flags & UInt32(IFF_UP) != 0,
+            bytesIn: data.ifmd_data.ifi_ibytes,
+            bytesOut: data.ifmd_data.ifi_obytes
+        )
     }
 }
 
 /// Sistemin arayüz sayaçlarını okur (yalnız okuma; ağa ve VPN sürecine dokunmaz).
 public enum SystemInterfaces {
     public static func read() -> [InterfaceRecord] {
-        var head: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&head) == 0, let first = head else { return [] }
-        defer { freeifaddrs(head) }
+        guard let list = if_nameindex() else { return [] }
+        defer { if_freenameindex(list) }
 
         var records: [InterfaceRecord] = []
-        var cursor: UnsafeMutablePointer<ifaddrs>? = first
-        while let entry = cursor {
-            defer { cursor = entry.pointee.ifa_next }
-            guard let address = entry.pointee.ifa_addr, Int32(address.pointee.sa_family) == AF_LINK,
-                  let raw = entry.pointee.ifa_data else { continue }
-            let data = raw.assumingMemoryBound(to: if_data.self).pointee
-            records.append(InterfaceRecord(
-                name: String(cString: entry.pointee.ifa_name),
-                isUp: entry.pointee.ifa_flags & UInt32(IFF_UP) != 0,
-                bytesIn: data.ifi_ibytes,
-                bytesOut: data.ifi_obytes
-            ))
+        var cursor = list
+        while cursor.pointee.if_index != 0, let namePointer = cursor.pointee.if_name {
+            defer { cursor += 1 }
+            let name = String(cString: namePointer)
+            var mib: [Int32] = [CTL_NET, PF_LINK, NETLINK_GENERIC, IFMIB_IFDATA, Int32(cursor.pointee.if_index), IFDATA_GENERAL]
+            var buffer = [UInt8](repeating: 0, count: MemoryLayout<ifmibdata>.size)
+            var length = buffer.count
+            guard sysctl(&mib, UInt32(mib.count), &buffer, &length, nil, 0) == 0, length <= buffer.count else { continue }
+            let record = buffer.withUnsafeBytes { InterfaceCounters.parse(UnsafeRawBufferPointer(rebasing: $0.prefix(length)), expectedName: name) }
+            if let record { records.append(record) }
         }
         return records
     }
