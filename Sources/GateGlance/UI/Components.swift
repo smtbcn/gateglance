@@ -239,27 +239,37 @@ final class KeyboardFocusVisibility: ObservableObject {
     static let shared = KeyboardFocusVisibility()
 
     @Published private(set) var isKeyboardNavigating = false
+    /// Panel penceresi: burada ilk Tab odağı taşımaz, yalnız o an odaktaki öğeyi gösterir (panel açılınca ilk
+    /// denetim görünmeden odaktadır; yoksa ilk Tab onu atlardı). Panelde yazı alanı yoktur.
+    weak var revealWindow: NSWindow?
     private var monitor: Any?
 
     /// Yalnız uygulamanın kendi olaylarını dinler; boşta iş yapmaz.
     func install() {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
-            self?.observe(event)
-            return event
+            guard let self else { return event }
+            return self.observe(event) ? event : nil
         }
     }
 
-    func observe(_ event: NSEvent) {
+    /// false: olay tüketildi.
+    @discardableResult
+    func observe(_ event: NSEvent) -> Bool {
         switch event.type {
         case .keyDown:
             // Tab (48) ve ok tuşları (123-126) gezinmedir; harf yazmak değildir.
-            if [48, 123, 124, 125, 126].contains(event.keyCode), !isKeyboardNavigating { isKeyboardNavigating = true }
+            guard [48, 123, 124, 125, 126].contains(event.keyCode), !isKeyboardNavigating else { return true }
+            isKeyboardNavigating = true
+            if event.keyCode == 48, let window = revealWindow, event.window === window || event.windowNumber == window.windowNumber {
+                return false
+            }
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
             if isKeyboardNavigating { isKeyboardNavigating = false }
         default:
             break
         }
+        return true
     }
 
     /// Panel fareyle açılınca çağrılır.
@@ -268,11 +278,12 @@ final class KeyboardFocusVisibility: ObservableObject {
     }
 }
 
-/// Sistem odak efektini kapatıp ince, köşeyle uyumlu halkayı yalnız klavye gezintisinde çizer.
-struct KeyboardFocusRing: ViewModifier {
+/// Odak görünümü çizgi değildir: klavyeyle gezinirken odaktaki denetimin arkasına hafif bir zemin tonu gelir, fareyle
+/// kullanınca kalkar. Sistem odak efekti kapalıdır. Düğme stillerinin içinde `@Environment(\.isFocused)`, dışında
+/// `@FocusState` odağı verir.
+struct KeyboardFocusTone: ViewModifier {
     var cornerRadius: CGFloat
-    var color: Color = .focusRing
-    var outset: CGFloat = 2
+    var tone: Color = .focusTone
 
     @FocusState private var focused: Bool
     @ObservedObject private var visibility = KeyboardFocusVisibility.shared
@@ -281,10 +292,9 @@ struct KeyboardFocusRing: ViewModifier {
         content
             .focusEffectDisabled()
             .focused($focused)
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius + outset, style: .continuous)
-                    .strokeBorder(color, lineWidth: 2)
-                    .padding(-outset)
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(tone)
                     .opacity(focused && visibility.isKeyboardNavigating ? 1 : 0)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -292,9 +302,23 @@ struct KeyboardFocusRing: ViewModifier {
     }
 }
 
+/// Düğme stilinin gövdesinde: odak klavyeyle gezinilirken mi görünür?
+@propertyWrapper
+struct KeyboardFocusVisible: DynamicProperty {
+    @Environment(\.isFocused) private var isFocused
+    @ObservedObject private var visibility = KeyboardFocusVisibility.shared
+
+    var wrappedValue: Bool { isFocused && visibility.isKeyboardNavigating }
+}
+
 extension View {
+    func keyboardFocusTone(cornerRadius: CGFloat, tone: Color = .focusTone) -> some View {
+        modifier(KeyboardFocusTone(cornerRadius: cornerRadius, tone: tone))
+    }
+
+    /// Eski ad: artık halka çizmez, `keyboardFocusTone` ile aynı zemin tonunu verir; `color` ve `outset` yok sayılır.
     func keyboardFocusRing(cornerRadius: CGFloat, color: Color = .focusRing, outset: CGFloat = 2) -> some View {
-        modifier(KeyboardFocusRing(cornerRadius: cornerRadius, color: color, outset: outset))
+        keyboardFocusTone(cornerRadius: cornerRadius)
     }
 }
 
@@ -319,26 +343,29 @@ private struct FilledButtonBody: View {
     let fill: Color
     let label: Color
     var border: Color = .clear
+    /// Klavye odağında dolgu ve yazı (çizgi yok).
+    var focusFill: Color?
+    var focusLabel: Color?
 
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @KeyboardFocusVisible private var showsFocus
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.m, style: .continuous)
         configuration.label
             .font(size.font)
             .lineLimit(1)
-            .foregroundStyle(label)
+            .foregroundStyle(showsFocus ? (focusLabel ?? label) : label)
             .padding(.horizontal, size.padding)
             .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: size.height)
-            .background(shape.fill(fill))
+            .background(shape.fill(showsFocus ? (focusFill ?? fill) : fill))
             .overlay(shape.fill(Color.black.opacity(configuration.isPressed ? 0.12 : 0)))
             .overlay(shape.strokeBorder(border, lineWidth: 1))
             .contentShape(shape)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
             .opacity(isEnabled ? 1 : 0.45)
             .animation(reduceMotion ? nil : Motion.press, value: configuration.isPressed)
-            .keyboardFocusRing(cornerRadius: Radius.m)
     }
 }
 
@@ -348,7 +375,7 @@ struct PrimaryButtonStyle: ButtonStyle {
     var fullWidth = false
 
     func makeBody(configuration: Configuration) -> some View {
-        FilledButtonBody(configuration: configuration, size: size, fullWidth: fullWidth, fill: .primaryFill, label: .primaryLabel)
+        FilledButtonBody(configuration: configuration, size: size, fullWidth: fullWidth, fill: .primaryFill, label: .primaryLabel, focusFill: .primaryFillFocused)
     }
 }
 
@@ -359,7 +386,8 @@ struct SecondaryButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         FilledButtonBody(
-            configuration: configuration, size: size, fullWidth: fullWidth, fill: .secondaryFill, label: .textPrimary, border: .controlBorder
+            configuration: configuration, size: size, fullWidth: fullWidth, fill: .secondaryFill, label: .textPrimary, border: .controlBorder,
+            focusFill: .secondaryFillFocused
         )
     }
 }
@@ -370,7 +398,7 @@ struct DestructiveButtonStyle: ButtonStyle {
     var fullWidth = false
 
     func makeBody(configuration: Configuration) -> some View {
-        FilledButtonBody(configuration: configuration, size: size, fullWidth: fullWidth, fill: .destructiveFill, label: .destructiveLabel)
+        FilledButtonBody(configuration: configuration, size: size, fullWidth: fullWidth, fill: .destructiveFill, label: .destructiveLabel, focusFill: .destructiveFillFocused)
     }
 }
 
@@ -385,7 +413,9 @@ struct OnCardButtonStyle: ButtonStyle {
             configuration: configuration, size: size, fullWidth: false,
             fill: prominent ? colors.text : colors.text.opacity(0.12),
             label: prominent ? colors.fill : colors.text,
-            border: prominent ? .clear : colors.text.opacity(0.75)
+            border: prominent ? .clear : colors.text.opacity(0.75),
+            focusFill: prominent ? colors.focusButtonFill : colors.focusTone,
+            focusLabel: prominent ? colors.focusButtonLabel : nil
         )
     }
 }
@@ -406,21 +436,21 @@ struct GhostButtonStyle: ButtonStyle {
         let isEnabled: Bool
         @State private var hovering = false
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @KeyboardFocusVisible private var showsFocus
 
         var body: some View {
             let shape = RoundedRectangle(cornerRadius: Radius.s, style: .continuous)
             configuration.label
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(hovering ? Color.textPrimary : color)
+                .foregroundStyle(hovering || showsFocus ? Color.textPrimary : color)
                 .padding(.horizontal, Space.s)
                 .frame(minHeight: 24)
-                .background(shape.fill(Color.primary.opacity(configuration.isPressed ? 0.12 : (hovering ? 0.07 : 0))))
+                .background(shape.fill(showsFocus ? Color.focusTone : Color.primary.opacity(configuration.isPressed ? 0.12 : (hovering ? 0.07 : 0))))
                 .contentShape(shape)
                 .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
                 .opacity(isEnabled ? 1 : 0.45)
                 .onHover { hovering = $0 }
                 .animation(reduceMotion ? nil : Motion.press, value: hovering)
-                .keyboardFocusRing(cornerRadius: Radius.s)
         }
     }
 }
@@ -558,7 +588,7 @@ struct IconButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleStyle())
-        .keyboardFocusRing(cornerRadius: Radius.s)
+        .keyboardFocusTone(cornerRadius: Radius.s)
         .onHover { hovering = $0 }
         .quickAnimation(reduceMotion, value: hovering)
         .help(help ?? label)
@@ -601,7 +631,7 @@ struct CopyChip: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleStyle())
-        .keyboardFocusRing(cornerRadius: Radius.s)
+        .keyboardFocusTone(cornerRadius: Radius.s)
         .onHover { hovering = $0 }
         .quickAnimation(reduceMotion, value: hovering)
         .help(copied ? "Kopyalandı" : "Komutu kopyala")
@@ -634,6 +664,8 @@ struct PowerSwitch: View {
     var isBusy = false
     var size: Size = .large
     var style: Style = .standard
+    /// Topuzdaki güç işareti (ayar anahtarlarında kapalı).
+    var showsGlyph = true
     let onChange: (Bool) -> Void
 
     @Environment(\.isEnabled) private var isEnabled
@@ -644,16 +676,16 @@ struct PowerSwitch: View {
             .buttonStyle(SwitchPressStyle())
             .frame(width: size.hitArea.width, height: size.hitArea.height)
             .contentShape(Rectangle())
-            .keyboardFocusRing(cornerRadius: size.track.height / 2, color: ringColor, outset: 3)
+            .keyboardFocusTone(cornerRadius: Radius.l, tone: focusTone)
             .accessibilityLabel(label)
             .accessibilityValue(isOn ? "Açık" : "Kapalı")
             .accessibilityAddTraits(.isToggle)
             .help(isOn ? "Kapat" : "Aç")
     }
 
-    private var ringColor: Color {
-        if case .onCard(let colors) = style { return colors.text }
-        return .focusRing
+    private var focusTone: Color {
+        if case .onCard(let colors) = style { return colors.focusTone }
+        return .focusTone
     }
 
     private var track: some View {
@@ -680,7 +712,7 @@ struct PowerSwitch: View {
         if isBusy {
             BusyRing(color: knobMarkColor, lineWidth: 2)
                 .frame(width: diameter * 0.55, height: diameter * 0.55)
-        } else {
+        } else if showsGlyph {
             Image(systemName: "power")
                 .font(.system(size: diameter * 0.42, weight: .bold))
                 .foregroundStyle(knobMarkColor)
@@ -778,12 +810,12 @@ struct ChoiceCard: View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: Space.s) {
                 RoundedRectangle(cornerRadius: Radius.m, style: .continuous)
-                    .fill(isSelected ? Color.primaryFill : Color.primary.opacity(0.07))
+                    .fill(isSelected ? Color.primaryFill : Color.toneGood.opacity(0.14))
                     .frame(width: 34, height: 34)
                     .overlay(
                         Image(systemName: systemImage)
                             .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(isSelected ? Color.primaryLabel : Color.textPrimary)
+                            .foregroundStyle(isSelected ? Color.primaryLabel : Color.toneGood)
                     )
                     .accessibilityHidden(true)
                 Text(title)
@@ -805,7 +837,7 @@ struct ChoiceCard: View {
             .contentShape(shape)
         }
         .buttonStyle(PressScaleStyle())
-        .keyboardFocusRing(cornerRadius: Radius.l)
+        .keyboardFocusTone(cornerRadius: Radius.l)
         .onHover { hovering = $0 }
         .quickAnimation(reduceMotion, value: hovering)
         .accessibilityElement(children: .ignore)
@@ -1024,7 +1056,7 @@ struct DisclosureSection<Content: View>: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .keyboardFocusRing(cornerRadius: Radius.s)
+            .keyboardFocusTone(cornerRadius: Radius.s)
             .accessibilityLabel(title)
             .accessibilityValue(isOpen ? "Açık" : "Kapalı")
             .accessibilityHint(isOpen ? "Bölümü gizler" : "Bölümü gösterir")

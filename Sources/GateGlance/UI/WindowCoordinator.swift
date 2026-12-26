@@ -104,9 +104,9 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
     }
 
     private func makeWindow<V: View>(title: String, content: V) -> NSWindow {
-        let controller = NSHostingController(rootView: content)
+        let controller = NSHostingController(rootView: content.gateGlanceRoot())
         controller.sizingOptions = [.preferredContentSize]
-        let window = NSWindow(contentViewController: controller)
+        let window = FocusRinglessWindow(contentViewController: controller)
         window.title = title
         window.styleMask = [.titled, .closable]
         window.isReleasedWhenClosed = false

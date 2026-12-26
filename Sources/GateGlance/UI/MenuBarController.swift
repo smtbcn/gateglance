@@ -144,7 +144,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             },
             quit: { [weak self] in self?.actions.quit() }
         ))
-        let controller = NSHostingController(rootView: view)
+        let controller = NSHostingController(rootView: view.gateGlanceRoot())
         controller.sizingOptions = [.preferredContentSize]
         popover.contentViewController = controller
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)

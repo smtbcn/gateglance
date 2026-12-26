@@ -83,6 +83,11 @@ extension Color {
     static let destructiveFill = Color(Palette.destructiveFill)
     static let destructiveLabel = Color(Palette.destructiveText)
     static let focusRing = Color(Palette.focusRing)
+    /// Klavye odağı: şeffaf denetimin zemini; dolu düğmelerde odak dolgusu (çizgi yok).
+    static let focusTone = Color(Palette.focusTone)
+    static let primaryFillFocused = Color(Palette.primaryFillFocused)
+    static let secondaryFillFocused = Color(Palette.secondaryFillFocused)
+    static let destructiveFillFocused = Color(Palette.destructiveFillFocused)
 
     // Durum simgeleri
     static let toneGood = Color(Palette.good)
@@ -115,11 +120,18 @@ struct CardColors {
     let fill: Color
     let text: Color
     let secondary: Color
+    /// Klavye odağı: kart üstündeki şeffaf denetimin zemini ve odaktaki ana düğmenin dolgu/yazısı.
+    let focusTone: Color
+    let focusButtonFill: Color
+    let focusButtonLabel: Color
 
     init(_ palette: StatusFill) {
         fill = Color(palette.fill)
         text = Color(palette.text)
         secondary = Color(palette.secondary)
+        focusTone = Color(palette.focusTone)
+        focusButtonFill = Color(palette.focusButtonFill)
+        focusButtonLabel = Color(palette.focusButtonText)
     }
 
     static let good = CardColors(Palette.cardGood)

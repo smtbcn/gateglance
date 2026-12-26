@@ -65,6 +65,11 @@ public struct ThemedColor: Equatable, Sendable {
         self.init(light: both, dark: both)
     }
 
+    public init(light: PaletteColor, dark: PaletteColor) {
+        self.light = light
+        self.dark = dark
+    }
+
     public subscript(_ appearance: PaletteAppearance) -> PaletteColor {
         appearance == .light ? light : dark
     }
@@ -77,6 +82,33 @@ public struct StatusFill: Equatable, Sendable {
     public let text: ThemedColor
     /// Profil adı ve küçük etiketler.
     public let secondary: ThemedColor
+}
+
+extension StatusFill {
+    /// Kart üstünde klavye odağındaki şeffaf denetimin (anahtar alanı, "Düzenle", ikincil düğme) zemini. Kart rengini
+    /// yazıdan uzaklaştırır: beyaz yazılı kartta koyulaşır, koyu yazılı (kehribar) kartta açılır; yazı kontrastı artar.
+    public var focusTone: ThemedColor {
+        ThemedColor(light: shifted(fill, .light, alpha: 0.36, lightTextAlpha: 0.45), dark: shifted(fill, .dark, alpha: 0.36, lightTextAlpha: 0.45))
+    }
+
+    /// Kart üstündeki ana düğme (yazı renginde dolgu) odaktayken: dolguya %12 kart rengi karışır.
+    public var focusButtonFill: ThemedColor {
+        ThemedColor(light: fill.light.over(text.light, alpha: 0.12), dark: fill.dark.over(text.dark, alpha: 0.12))
+    }
+
+    /// Odaktaki ana düğmenin yazısı: kart rengi, tonlanan dolguya karşı kontrastı korumak için yazıdan uzaklaşır.
+    public var focusButtonText: ThemedColor {
+        ThemedColor(light: shifted(fill, .light, alpha: 0.3, lightTextAlpha: 0.5), dark: shifted(fill, .dark, alpha: 0.3, lightTextAlpha: 0.5))
+    }
+
+    /// Yazı açık renkse siyahla koyulaştırır, koyuysa beyazla açar.
+    private func shifted(_ color: ThemedColor, _ appearance: PaletteAppearance, alpha: Double, lightTextAlpha: Double) -> PaletteColor {
+        let base = color[appearance]
+        if text[appearance].relativeLuminance > 0.5 {
+            return PaletteColor(hex: 0x000000).over(base, alpha: alpha)
+        }
+        return PaletteColor(hex: 0xFFFFFF).over(base, alpha: lightTextAlpha)
+    }
 }
 
 /// Uygulamanın renk belirteçleri. Kaynak: koyu lacivert yüzeyler + "bağlı yeşili". Gradyan, parıltı, cam yok.
@@ -109,8 +141,19 @@ public enum Palette {
     public static let secondaryText = textPrimary
     public static let destructiveFill = ThemedColor(light: 0xB91C1C, dark: 0xDC2626)
     public static let destructiveText = ThemedColor(0xFFFFFF)
-    /// Klavye odak halkası (yüzeye karşı ≥3:1).
+    /// Eski ad: odak artık çizgiyle çizilmez (bkz. `focusTone`). Yeni kod kullanmaz.
     public static let focusRing = ThemedColor(light: 0x2563EB, dark: 0x60A5FA)
+
+    // MARK: Klavye odağı (çizgi yok, zemin tonu)
+
+    /// Klavyeyle gezinirken odaktaki şeffaf denetimin (satır, yazılı düğme, simge, anahtar alanı) zemini. Hafif mavi:
+    /// içindeki birincil ve ikincil metin AA'yı korur. Yüzeyden parlaklık ayrımı ~1,3-1,7:1; 3:1 ayrım ile ikincil
+    /// metnin 4,5:1'i aynı tonda sağlanamıyor. Ayrımı griden maviye geçen renk tonu taşır.
+    public static let focusTone = ThemedColor(light: 0xBFDBFE, dark: 0x1E3A8A)
+    /// Odaktaki dolu düğmelerin dolgusu: yazıdan uzaklaşan ton, yazı kontrastı artar.
+    public static let primaryFillFocused = ThemedColor(light: 0x14532D, dark: 0x86EFAC)
+    public static let secondaryFillFocused = ThemedColor(light: 0x93C5FD, dark: 0x1D4ED8)
+    public static let destructiveFillFocused = ThemedColor(light: 0x7F1D1D, dark: 0x7F1D1D)
 
     // MARK: Durum simgeleri (nötr yüzey üstünde, ≥3:1)
 
@@ -191,7 +234,6 @@ public enum Palette {
         for background in [("zemin", canvas), ("yüzey", surface), ("satır üstü", surfaceHover)] {
             list.append(.init("birincil metin / \(background.0)", textPrimary, on: background.1, minimum: 4.5))
             list.append(.init("ikincil metin / \(background.0)", textSecondary, on: background.1, minimum: 4.5))
-            list.append(.init("odak halkası / \(background.0)", focusRing, on: background.1, minimum: 3))
             for icon in [("yeşil", good), ("turuncu", warning), ("kırmızı", danger), ("mavi", progress)] {
                 list.append(.init("\(icon.0) simge / \(background.0)", icon.1, on: background.1, minimum: 3))
             }
@@ -201,6 +243,13 @@ public enum Palette {
         list.append(.init("ana düğme yazısı", primaryText, on: primaryFill, minimum: 4.5))
         list.append(.init("ikincil düğme yazısı", secondaryText, on: secondaryFill, minimum: 4.5))
         list.append(.init("yıkıcı düğme yazısı", destructiveText, on: destructiveFill, minimum: 4.5))
+        // Klavye odağı: odaktaki denetimin içindeki yazı okunur kalır.
+        for text in [("birincil", textPrimary), ("ikincil", textSecondary)] {
+            list.append(.init("\(text.0) metin / odak tonu", text.1, on: focusTone, minimum: 4.5))
+        }
+        list.append(.init("odaktaki ana düğme yazısı", primaryText, on: primaryFillFocused, minimum: 4.5))
+        list.append(.init("odaktaki ikincil düğme yazısı", secondaryText, on: secondaryFillFocused, minimum: 4.5))
+        list.append(.init("odaktaki yıkıcı düğme yazısı", destructiveText, on: destructiveFillFocused, minimum: 4.5))
         list.append(.init("ana düğme / yüzey", primaryFill, on: surface, minimum: 3))
         list.append(.init("yıkıcı düğme / yüzey", destructiveFill, on: surface, minimum: 3))
         for card in cardFills {
@@ -210,6 +259,9 @@ public enum Palette {
             list.append(.init("\(card.name) kartı düğme yazısı", card.fill.fill, on: card.fill.text, minimum: 4.5))
             // Kapalı anahtarın çerçevesi kart rengi üstünde.
             list.append(.init("\(card.name) kartı anahtar çerçevesi", card.fill.text, on: card.fill.fill, minimum: 3, alpha: 0.75))
+            // Kart üstünde klavye odağı.
+            list.append(.init("\(card.name) kartı odak tonunda yazı", card.fill.text, on: card.fill.focusTone, minimum: 4.5))
+            list.append(.init("\(card.name) kartı odaktaki düğme yazısı", card.fill.focusButtonText, on: card.fill.focusButtonFill, minimum: 4.5))
             // Kart, panel zemininden ayrışmalı. Kart bir denetim değil büyük bir yüzeydir; ayrımı yazı da taşır.
             list.append(.init("\(card.name) kartı / zemin", card.fill.fill, on: canvas, minimum: 1.6))
         }
