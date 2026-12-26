@@ -291,11 +291,11 @@ Her aşama sonunda durulur ve onay beklenir.
 
 | # | Karar | Öneri |
 |---|---|---|
-| 1 | İmza: ad-hoc mu, Developer ID mi? | **Karar verildi:** kullanıcının kişisel Developer ID kimliği. Güvenlik için her yeni sürümde bir kez Mac şifresi ya da Touch ID onayı istenmesi öneriliyor; kullanıcı onayı bekleniyor. |
+| 1 | İmza: ad-hoc mu, Developer ID mi? | **Karar verildi:** kullanıcının kişisel Developer ID kimliği. Güvenlik için her yeni sürümde bir kez Mac şifresi ya da Touch ID onayı istenecek. |
 | 2 | Sol tık ne yapsın? | **Karar verildi:** sol tık VPN'i açıp kapatır, sağ tık paneli açar. Uygulama üzerinden açık SSH oturumu varsa kapatmadan önce sorulması öneri olarak duruyor (2. bölüm). |
 | 3 | Şifreli olacak sunucular şifreyle girişi kabul ediyor mu? | Üç sunucu da şifre yöntemini ilan ediyor (denetimde ölçüldü, şifre gönderilmedi). Gerçek şifreyle giriş geçişte denenecek. "Onaylı" kip ilk sürümde yok. |
 | 4 | Şifreli sunucuların anahtarları `~/.ssh` klasöründen kaldırılsın mı? | Evet, geçişin son adımında. Üç sunucu aynı dosyayı kullandığı için bölüm 10'daki sırayla. Yoksa kip `ssh -i` ile atlanır. |
 | 5 | Bağlantı kopunca VPN kendiliğinden yeniden açılsın mı? | **Karar verildi:** hayır, yalnız uyarı verilir. Otomatik açma ileride eklenebilir. |
 | 6 | Yardımcının bir kez `sudo` ile kurulması uygun mu? | Evet. Betik önce kullanıcıya gösterilir. |
 
-1b'den önce 1 numaradaki güncelleme onayı kararı gerekli. 6 numara, 1c aşamasındaki kurulumdan önce gerekli.
+1a ve 1b için bekleyen karar yok. 6 numara, 1c aşamasındaki kurulumdan önce gerekli.
