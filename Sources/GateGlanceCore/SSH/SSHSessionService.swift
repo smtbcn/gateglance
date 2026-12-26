@@ -65,5 +65,9 @@ public enum SSHConnectorStatus: Equatable, Sendable {
     case installed
     /// Blok var ama elle değiştirilmiş, eksik ya da uygulama yolu eski.
     case damaged
+    /// Blok sağlam ama dosyanın başında değil: ilk okunmadığı için kullanıcının ayarları onu ezebilir.
+    case notAtStart
     case unreadable
+    /// Bu Mac'teki `ssh` bağlayıcıyı desteklemiyor (OpenSSH 9.9'dan eski ya da sürümü okunamadı). Neden Türkçe.
+    case unsupported(String)
 }

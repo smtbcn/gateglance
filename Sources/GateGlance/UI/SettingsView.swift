@@ -112,8 +112,16 @@ struct SettingsView: View {
                 Button("Yeniden kur…") { ssh.requestConnector(.install) }.buttonStyle(.action)
                 Button("Kaldır…") { ssh.requestConnector(.remove) }.buttonStyle(.action)
             }
+        case .notAtStart?:
+            return row { Button("Kaldır…") { ssh.requestConnector(.remove) }.buttonStyle(.action) }
         case .unreadable?:
             return row { Button("Yeniden denetle") { Task { await ssh.refreshConnector() } }.buttonStyle(.action) }
+        case .unsupported?:
+            // Eski bir kurulum kalmış olabilir: kaldırma her zaman açık (blok yoksa dosyaya dokunmaz).
+            return row {
+                Button("Yeniden denetle") { Task { await ssh.refreshConnector() } }.buttonStyle(.action)
+                Button("Kaldır…") { ssh.requestConnector(.remove) }.buttonStyle(.action)
+            }
         }
     }
 

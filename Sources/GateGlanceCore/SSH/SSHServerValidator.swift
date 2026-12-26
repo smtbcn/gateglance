@@ -13,7 +13,7 @@ public enum SSHServerValidator {
     /// OpenSSH `readpass.c` `ssh_askpass()`: yanıt `char buf[1024]` içine en çok `sizeof(buf) - 1` = 1023 bayt
     /// okunur, fazlası sessizce kesilir. Askpass şifreden sonra satır sonu yazdığı için şifre en çok 1022 bayttır.
     public static let maxPasswordBytes = 1022
-    /// Anahtar parolası da aynı askpass yolundan geçer.
+    /// Anahtar parolası askpass'a gitmez, anahtar uygulamada açılır; sınır şifreyle aynı tutulur.
     public static let maxPassphraseBytes = 1022
     /// Kısa ad olarak kullanılamayan adlar (harf farkı gözetmeden karşılaştırılır).
     public static let reservedAliases: Set<String> = ["localhost"]

@@ -156,6 +156,13 @@ final class SSHPresentationTests: XCTestCase {
         XCTAssertFalse(SSHPresentation.connectorText(.damaged).detail.isEmpty)
         XCTAssertFalse(SSHPresentation.connectorText(.unreadable).detail.isEmpty)
         XCTAssertEqual(SSHPresentation.connectorText(nil).title, "Denetleniyor…")
+        let moved = SSHPresentation.connectorText(.notAtStart)
+        XCTAssertEqual(moved.tone, .warning)
+        XCTAssertTrue(moved.detail.contains("Kaldır"), moved.detail)
+        let unsupported = SSHPresentation.connectorText(.unsupported("OpenSSH 9.9 gerekir."))
+        XCTAssertEqual(unsupported.title, "Kurulamaz")
+        XCTAssertEqual(unsupported.detail, "OpenSSH 9.9 gerekir.")
+        XCTAssertNotEqual(unsupported.tone, .good)
     }
 
     func testCardTextForInstalledHelper() {
@@ -227,10 +234,60 @@ final class SSHPresentationTests: XCTestCase {
 
     // MARK: Özel anahtar dosyası
 
+    /// Yalnız başlığı geçerli `openssh-key-v1` kabuğu (gizli bölüm sıfır); kaydetme denetimi başlığa bakar.
+    private func openSSHKey(cipher: String = "none", kdf: String = "none", rounds: UInt32? = nil, count: UInt32 = 1,
+                            type: String = "ssh-ed25519") -> Data {
+        func u32(_ value: UInt32) -> [UInt8] { withUnsafeBytes(of: value.bigEndian, Array.init) }
+        func string(_ bytes: [UInt8]) -> [UInt8] { u32(UInt32(bytes.count)) + bytes }
+        let options = rounds.map { string([UInt8](repeating: 1, count: 16)) + u32($0) } ?? []
+        var bytes = Array("openssh-key-v1\u{0}".utf8)
+        bytes += string(Array(cipher.utf8)) + string(Array(kdf.utf8)) + string(options) + u32(count)
+        bytes += string(string(Array(type.utf8)) + string([UInt8](repeating: 7, count: 32)))
+        bytes += string([UInt8](repeating: 0, count: 32))
+        let body = Data(bytes).base64EncodedString(options: .lineLength64Characters).replacingOccurrences(of: "\r\n", with: "\n")
+        return Data("-----BEGIN OPENSSH PRIVATE KEY-----\n\(body)\n-----END OPENSSH PRIVATE KEY-----\n".utf8)
+    }
+
+    private func pem(_ label: String, headers: String = "") -> Data {
+        Data("-----BEGIN \(label)-----\n\(headers)MAMCAQA=\n-----END \(label)-----\n".utf8)
+    }
+
+    func testKeyFileCheckReadsOpenSSHHeader() {
+        XCTAssertEqual(SSHKeyFile.check(openSSHKey()), .ok)
+        for type in ["ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"] {
+            XCTAssertEqual(SSHKeyFile.check(openSSHKey(type: type)), .ok, type)
+        }
+        for cipher in ["aes256-ctr", "aes256-cbc", "aes256-gcm@openssh.com", "aes128-ctr"] {
+            XCTAssertEqual(SSHKeyFile.check(openSSHKey(cipher: cipher, kdf: "bcrypt", rounds: 16)), .ok, cipher)
+        }
+        XCTAssertEqual(SSHKeyFile.check(openSSHKey(cipher: "aes256-ctr", kdf: "bcrypt", rounds: UInt32(SSHKeyFile.maxKDFRounds))), .ok)
+        let unsupported: [(String, Data)] = [
+            ("chacha20", openSSHKey(cipher: "chacha20-poly1305@openssh.com", kdf: "bcrypt", rounds: 16)),
+            ("aşırı tur", openSSHKey(cipher: "aes256-ctr", kdf: "bcrypt", rounds: UInt32(SSHKeyFile.maxKDFRounds) + 1)),
+            ("en büyük tur", openSSHKey(cipher: "aes256-ctr", kdf: "bcrypt", rounds: .max)),
+            ("dsa", openSSHKey(type: "ssh-dss")), ("güvenlik anahtarı", openSSHKey(type: "sk-ssh-ed25519@openssh.com")),
+            ("iki anahtar", openSSHKey(count: 2)),
+        ]
+        for (label, data) in unsupported { XCTAssertEqual(SSHKeyFile.check(data), .unsupported, label) }
+        let notAKey: [(String, Data)] = [
+            ("gövdesiz", Data("-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n".utf8)),
+            ("kapanmayan", Data("-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n".utf8)),
+            ("sıfır anahtar", openSSHKey(count: 0)), ("sıfır tur", openSSHKey(cipher: "aes256-ctr", kdf: "bcrypt", rounds: 0)),
+            ("şifreli ama KDF yok", openSSHKey(cipher: "aes256-ctr", kdf: "none")),
+        ]
+        for (label, data) in notAKey { XCTAssertEqual(SSHKeyFile.check(data), .notAKey, label) }
+    }
+
+    func testKeyFileCheckPEMLabels() {
+        for label in ["RSA PRIVATE KEY", "EC PRIVATE KEY", "PRIVATE KEY"] { XCTAssertEqual(SSHKeyFile.check(pem(label)), .ok, label) }
+        XCTAssertEqual(SSHKeyFile.check(pem("RSA PRIVATE KEY", headers: "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\n")), .unsupported)
+        for label in ["ENCRYPTED PRIVATE KEY", "DSA PRIVATE KEY", "BILINMEYEN PRIVATE KEY"] {
+            XCTAssertEqual(SSHKeyFile.check(pem(label)), .unsupported, label)
+        }
+        XCTAssertTrue(SSHKeyFileCheck.unsupported.message?.contains("ssh-keygen -p") == true)
+    }
+
     func testKeyFileCheck() {
-        let pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n"
-        XCTAssertEqual(SSHKeyFile.check(Data(pem.utf8)), .ok)
-        XCTAssertEqual(SSHKeyFile.check(Data("-----BEGIN RSA PRIVATE KEY-----\nx\n-----END RSA PRIVATE KEY-----".utf8)), .ok)
         XCTAssertEqual(SSHKeyFile.check(Data(ed25519.utf8)), .publicKey)
         XCTAssertEqual(SSHKeyFile.check(Data("-----BEGIN PUBLIC KEY-----\nx\n-----END PUBLIC KEY-----".utf8)), .publicKey)
         XCTAssertEqual(SSHKeyFile.check(Data("PuTTY-User-Key-File-3: ssh-ed25519\n".utf8)), .unsupported)

@@ -21,8 +21,22 @@ final class SSHConfigConnectorTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    private func connector(app: String = "/Applications/Gate Glance.app/Contents/MacOS/gg-ssh") -> SSHConfigConnector {
-        SSHConfigConnector(configPath: config.path, ggSSHPath: app, runDirectory: directory.path + "/b/run")
+    private func connector(app: String = "/Applications/Gate Glance.app/Contents/MacOS/gg-ssh", ssh: String = "/usr/bin/ssh") -> SSHConfigConnector {
+        SSHConfigConnector(configPath: config.path, ggSSHPath: app, runDirectory: directory.path + "/b/run", sshPath: ssh)
+    }
+
+    /// Sahte `ssh` (sh betiği): `-V`'ye verilen sürümü yazar; diğer çağrıları gerçek ssh'a geçirir, istenirse işaret
+    /// satırını süzer (Include'u okumayan ssh benzetimi).
+    private func fakeSSH(version: String, versionExit: Int = 0, hideInclude: Bool = false) throws -> String {
+        let path = directory.appendingPathComponent("ssh-\(UUID().uuidString.prefix(6))").path
+        let script = """
+        #!/bin/sh
+        if [ "$1" = "-V" ]; then echo '\(version)' >&2; exit \(versionExit); fi
+        \(hideInclude ? "/usr/bin/ssh \"$@\" | grep -v '^hostname gg-isaret'" : "exec /usr/bin/ssh \"$@\"")
+        """
+        try script.write(toFile: path, atomically: true, encoding: .utf8)
+        chmod(path, 0o700)
+        return path
     }
 
     private func makeSSHDirectory() throws {
@@ -120,10 +134,12 @@ final class SSHConfigConnectorTests: XCTestCase {
             XCTAssertThrowsError(try connector.remove(), name) { XCTAssertEqual($0 as? SSHConnectorError, .damaged) }
             XCTAssertEqual(try Data(contentsOf: config), before, name)
         }
-        // Başta olmayan ama sağlam blok: kurulu sayılmaz, kurma dokunmaz; kaldırma yalnız kendi baytlarını siler.
+        // Başta olmayan ama sağlam blok: kurulu sayılmaz, ayrı iletiyle; kurma dokunmaz; kaldırma yalnız kendi baytlarını siler.
         try moved.write(to: config, atomically: true, encoding: .utf8)
-        XCTAssertEqual(connector.status(), .damaged)
-        XCTAssertThrowsError(try connector.install())
+        XCTAssertEqual(connector.status(), .notAtStart)
+        XCTAssertThrowsError(try connector.install()) { XCTAssertEqual($0 as? SSHConnectorError, .notAtStart) }
+        XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), moved)
+        XCTAssertTrue(SSHConnectorError.notAtStart.message.contains("Kaldır ile silip yeniden kurun"))
         try connector.remove()
         XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), userConfig)
         XCTAssertTrue(backups().count >= 1)
@@ -163,5 +179,86 @@ final class SSHConfigConnectorTests: XCTestCase {
         try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true)
         XCTAssertEqual(connector().status(), .unreadable)
         XCTAssertThrowsError(try connector().install()) { XCTAssertEqual($0 as? SSHConnectorError, .unreadable) }
+    }
+
+    // MARK: CRLF
+
+    func testCRLFBlockIsRecognisedAndRemovedExactly() throws {
+        try makeSSHDirectory()
+        let connector = connector()
+        let crlfUser = userConfig.replacingOccurrences(of: "\n", with: "\r\n")
+        let crlfBlock = try connector.expectedBlock().replacingOccurrences(of: "\n", with: "\r\n")
+        try Data((crlfBlock + crlfUser).utf8).write(to: config)
+        let before = try Data(contentsOf: config)
+        XCTAssertEqual(connector.status(), .installed)
+        XCTAssertNil(try connector.install(), "kurulu: dokunulmaz, yedek alınmaz")
+        XCTAssertEqual(try Data(contentsOf: config), before)
+        XCTAssertTrue(backups().isEmpty)
+        try connector.remove()
+        XCTAssertEqual(try Data(contentsOf: config), Data(crlfUser.utf8), "kalan baytlar aynı")
+
+        // Yalnız bloğu CRLF'li, gerisi LF: yine tanınır, kalan bayt bayt aynı.
+        try Data((crlfBlock + userConfig).utf8).write(to: config)
+        XCTAssertEqual(connector.status(), .installed)
+        try connector.remove()
+        XCTAssertEqual(try Data(contentsOf: config), Data(userConfig.utf8))
+    }
+
+    // MARK: ssh sürümü
+
+    func testVersionParsing() {
+        let cases: [(String, Int?, Int?)] = [
+            ("OpenSSH_9.9p1, LibreSSL 3.3.6", 9, 9), ("OpenSSH_10.3p1, LibreSSL 3.3.6\n", 10, 3), ("OpenSSH_9.8p1", 9, 8),
+            ("OpenSSH_8.10", 8, 10), ("", nil, nil), ("ssh: bilinmeyen", nil, nil), ("OpenSSH_9", nil, nil), ("OpenSSH_.9", nil, nil),
+            ("OpenSSH_99999.1", nil, nil), ("OpenSSH_9.", nil, nil),
+        ]
+        for (text, major, minor) in cases {
+            let parsed = SSHConfigConnector.parseVersion(text)
+            XCTAssertEqual(parsed?.major, major, text)
+            XCTAssertEqual(parsed?.minor, minor, text)
+        }
+    }
+
+    func testOldOrUnreadableSSHIsNeverInstalledOrReportedInstalled() throws {
+        try makeSSHDirectory()
+        try userConfig.write(to: config, atomically: true, encoding: .utf8)
+        let olds = [("OpenSSH_9.8p1, LibreSSL 3.3.6", 0, "9.8"), ("OpenSSH_8.10p1", 0, "8.10"), ("bozuk çıktı", 0, "okunamadı"),
+                    ("OpenSSH_9.9p1", 1, "okunamadı")]
+        for (version, exit, expected) in olds {
+            let connector = connector(ssh: try fakeSSH(version: version, versionExit: exit))
+            XCTAssertThrowsError(try connector.install(), version) { error in
+                guard case .unsupportedSSH(let reason) = error as? SSHConnectorError else { return XCTFail("\(error)") }
+                XCTAssertTrue(reason.contains(expected) && reason.contains("9.9"), reason)
+            }
+            XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), userConfig, version)
+            guard case .unsupported(let reason) = connector.status() else { return XCTFail(version) }
+            XCTAssertTrue(reason.contains("9.9"), reason)
+        }
+        let missing = connector(ssh: directory.appendingPathComponent("yok").path)
+        XCTAssertThrowsError(try missing.install())
+        guard case .unsupported = missing.status() else { return XCTFail("ssh yok") }
+        XCTAssertTrue(backups().isEmpty)
+
+        // Blok kuruluyken ssh eskiyse "Kurulu" denmez; kaldırma sürümden bağımsız çalışır.
+        XCTAssertNotNil(try connector().install())
+        XCTAssertEqual(connector().status(), .installed)
+        let old = connector(ssh: try fakeSSH(version: "OpenSSH_9.8p1"))
+        guard case .unsupported = old.status() else { return XCTFail("eski ssh kurulu görünmemeli") }
+        try old.remove()
+        XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), userConfig)
+    }
+
+    func testIncludeThatIsNotReadFailsValidation() throws {
+        try makeSSHDirectory()
+        try userConfig.write(to: config, atomically: true, encoding: .utf8)
+        // Sürümü 9.9 diyen ama Include'daki %n dosyasını okumayan ssh: işaret çıktıda yok.
+        let connector = connector(ssh: try fakeSSH(version: "OpenSSH_9.9p1", hideInclude: true))
+        XCTAssertThrowsError(try connector.install()) { XCTAssertEqual($0 as? SSHConnectorError, .validationFailed) }
+        XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), userConfig)
+        XCTAssertTrue(backups().isEmpty)
+        // Aynı betik süzmeden: kurulur (deneme yolunun kendisi çalışıyor).
+        XCTAssertNotNil(try self.connector(ssh: try fakeSSH(version: "OpenSSH_9.9p1")).install())
+        let leftovers = (try FileManager.default.contentsOfDirectory(atPath: NSTemporaryDirectory())).filter { $0.hasPrefix("gg-dogrulama.") }
+        XCTAssertEqual(leftovers, [], "deneme klasörü silinir")
     }
 }

@@ -14,8 +14,6 @@ public struct SSHSessionConfiguration: Sendable {
     /// Askpass yanıtı için beklenen gg-ssh özeti. Boşsa askpass kapalıdır (şifreli giriş açılamaz).
     public var codeIdentity: GGSSHCodeIdentity
     public var sshPath = "/usr/bin/ssh"
-    public var sshAgentPath = "/usr/bin/ssh-agent"
-    public var sshAddPath = "/usr/bin/ssh-add"
     public var sshKeyscanPath = "/usr/bin/ssh-keyscan"
     /// `hazirla`nın ana bağlantıyı en çok bekleyeceği süre.
     public var openTimeout: TimeInterval = 20
@@ -73,7 +71,9 @@ public enum SSHSessionError: Error, Equatable, Sendable {
 /// - Ana bağlantı ilk `ssh sunucu1` çağrısında açılır (`/usr/bin/ssh -F /dev/null -N -M`, temiz ortam); aynı sunucu
 ///   için eşzamanlı istekler tek açılışı bekler.
 /// - Sır yalnız açılış sırasında `loginSecret` ile istenir, deneme bitince bırakılır (`Secret` kendini sıfırlar).
-///   Şifre askpass ile, anahtar geçici `ssh-agent`'a stdin'den verilir; anahtar diske yazılmaz.
+///   Şifre askpass ile verilir. Anahtar uygulamada açılır (parolası da) ve uygulamadan çıkmaz: giriş süresince
+///   uygulamanın içindeki tek anahtarlı ajan (`SSHKeyAgent`) yalnız başlattığı ana `ssh`'a imza verir; ssh-agent ve
+///   ssh-add kullanılmaz. Giriş bitince ajan kapanır, anahtar bırakılır.
 /// - Yanlış şifrede yeniden deneme yok: aynı sır kasada durdukça (anahtarlı özetle karşılaştırılır) şifre yeniden
 ///   yollanmaz. Kayıt değişince, sır değişince ya da `close(id:)` çağrılınca engel kalkar.
 /// - Kopan bağlantı (`ServerAliveInterval`) kapanmış sayılır ve sonraki `ssh` çağrısında yeniden açılır.
@@ -98,11 +98,17 @@ public actor SSHSessionManager: SSHSessionService {
     private var runFileStamps: [String: Int] = [:]
     private var counter = 0
     private let fingerprintKey = SymmetricKey(size: .bits256)
+    /// Sürmekte olan açılışların numarası; `close(id:)` numarayı iptal kümesine koyar.
+    private var openingGenerations: [UUID: Int] = [:]
+    private var cancelledGenerations: Set<Int> = []
+    /// Testler için: ajan soketi hazır olunca, ssh başlamadan önce çağrılır.
+    private var agentReadyHook: (@Sendable (String) async -> Void)?
 
     // Testler için sayaçlar.
     private(set) var masterSpawnCount = 0
     private(set) var loginSecretRequests = 0
-    private(set) var keyAddCount = 0
+    /// Anahtarın uygulamada açılma denemesi (parola dahil).
+    private(set) var keyLoadCount = 0
     private(set) var prepareRequests = 0
     private(set) var askpassAnswers = 0
     private(set) var askpassRefusals = 0
@@ -186,6 +192,9 @@ public actor SSHSessionManager: SSHSessionService {
         socketServer?.stop()
         socketServer = nil
         attempts.removeAll()
+        // Engeller bu çalışmaya ait: yeniden başlayınca kayıtlı sırlar yeniden denenebilir.
+        blocks.removeAll()
+        cancelledGenerations.formUnion(openingGenerations.values)
         let live = Array(children.values)
         for child in live { await child.terminate(grace: 1) }
         for (id, master) in masters {
@@ -202,6 +211,9 @@ public actor SSHSessionManager: SSHSessionService {
     public func serversChanged(_ newEntries: [SSHServerEntry]) async {
         let old = entries
         entries = newEntries
+        // Soket bizde değilse (başlamadı ya da başka kopya çalışıyor) hiçbir dosyaya dokunulmaz: ayar dosyaları
+        // soketi tutan kopyanındır.
+        guard running else { return }
         let current = Dictionary(newEntries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for (id, master) in masters {
             guard let entry = current[id], Self.compatible(master.server, entry.server) else {
@@ -223,6 +235,8 @@ public actor SSHSessionManager: SSHSessionService {
 
     public func close(id: UUID) async {
         blocks[id] = nil
+        // Açılış sürüyorsa iptal edilir: ssh sonlandırılır, durum kapalı kalır.
+        if let generation = openingGenerations[id] { cancelledGenerations.insert(generation) }
         await closeMaster(id)
         if states[id] != nil { setState(id, .closed) }
     }
@@ -390,9 +404,12 @@ public actor SSHSessionManager: SSHSessionService {
         let generation = counter
         let task = Task { await self.openMaster(entry, generation: generation) }
         openings[id] = task
+        openingGenerations[id] = generation
         setState(id, .opening)
         let result = await task.value
         openings[id] = nil
+        if openingGenerations[id] == generation { openingGenerations[id] = nil }
+        cancelledGenerations.remove(generation)
         // Açıldıktan hemen sonra düşmüş olabilir: durum ana bağlantının gerçek varlığından okunur.
         setState(id, masters[id] != nil ? .open : (result == .open ? .closed : result))
         return result
@@ -412,7 +429,7 @@ public actor SSHSessionManager: SSHSessionService {
         } catch {
             return .failed(.other(SSHServiceError.helperUnavailable.message))
         }
-        guard stillWanted(server) else { return .closed }
+        guard stillWanted(server), !cancelledGenerations.contains(generation) else { return .closed }
         let fingerprint = credentialFingerprint(secret)
         if case .wrongCredentials(let blocked) = blocks[server.id], blocked == fingerprint {
             return .failed(.wrongCredentials)
@@ -429,20 +446,40 @@ public actor SSHSessionManager: SSHSessionService {
             return .failed(.other("Sunucu anahtarı yazılamadı."))
         }
 
-        var agent: Agent?
-        if let key = secret.privateKey {
-            guard let started = await startAgent() else { return .failed(.other("Geçici ssh-agent açılamadı.")) }
-            agent = started
-            let added = await addKey(key, passphrase: secret.passphrase, to: started)
-            if case .failed(let failure) = added.state {
-                await stopAgent(started)
-                if added.block { blocks[server.id] = .wrongCredentials(fingerprint) }
-                if added.askpassFailed { closedReasons[server.id] = .askpassUnavailable }
-                return .failed(failure)
+        var agent: SSHKeyAgent?
+        if let privateKey = secret.privateKey {
+            keyLoadCount += 1
+            let passphrase = secret.passphrase
+            // KDF yüzlerce ms sürebilir: aktör beklemesin.
+            let loaded = await Task.detached { SSHPrivateKey.loadResult(privateKey, passphrase: passphrase) }.value
+            let key: SSHPrivateKey
+            switch loaded {
+            case .success(let opened):
+                key = opened
+            case .failure(.wrongPassphrase):
+                blocks[server.id] = .wrongCredentials(fingerprint)
+                return .failed(.wrongCredentials)
+            case .failure(let error):
+                // Desteklenmeyen ya da bozuk anahtar: sunucuya gidilmedi, engel konmaz.
+                closedReasons[server.id] = .keyUnusable
+                return .failed(.other(error.message))
             }
+            guard stillWanted(server), !cancelledGenerations.contains(generation) else {
+                key.wipe()
+                return .closed
+            }
+            let token = PrivateFiles.randomToken(4)
+            do {
+                agent = try SSHKeyAgent(key: key, directory: layout.agentDirectory(token: token), socketPath: layout.agentSocket(token: token))
+            } catch {
+                key.wipe()
+                return .failed(.other("Anahtar soketi açılamadı."))
+            }
+            if let hook = agentReadyHook, let socket = agent?.socketPath { await hook(socket) }
         }
-        let outcome = await runMaster(server, password: secret.password, agentSocket: agent?.socket, generation: generation)
-        if let agent { await stopAgent(agent) }
+        let outcome = await runMaster(server, password: secret.password, agent: agent, generation: generation)
+        // Giriş bitti (ana bağlantı hazır ya da başarısız): ajan kapanır, anahtar bırakılır.
+        agent?.stop()
         switch outcome.state {
         case .failed(.wrongCredentials) where outcome.block:
             blocks[server.id] = .wrongCredentials(fingerprint)
@@ -485,16 +522,17 @@ public actor SSHSessionManager: SSHSessionService {
         registry.remove(pid: process.identity.pid)
     }
 
-    private func runMaster(_ server: SSHServer, password: Secret?, agentSocket: String?, generation: Int) async -> Outcome {
+    private func runMaster(_ server: SSHServer, password: Secret?, agent: SSHKeyAgent?, generation: Int) async -> Outcome {
         let controlPath = layout.controlPath(for: server.id)
         let arguments: [String]
         do {
-            arguments = try builder.masterArguments(for: server, usePassword: password != nil, agentSocket: agentSocket)
+            arguments = try builder.masterArguments(for: server, usePassword: password != nil, agentSocket: agent?.socketPath)
         } catch {
             closedReasons[server.id] = .invalidRecord
             return Outcome(state: .failed(.other("Sunucu kaydı geçersiz.")))
         }
         unlink(controlPath)  // eski soket varsa ssh çoğullamayı kapatıp düz bağlantıya döner
+        guard !cancelledGenerations.contains(generation) else { return Outcome(state: .closed) }
         let nonce = AskpassNonce.make()
         let process: ChildProcess
         do {
@@ -505,10 +543,12 @@ public actor SSHSessionManager: SSHSessionService {
         masterSpawnCount += 1
         track(process, kind: "ana", path: controlPath)
         attempts[nonce] = AskpassAttempt(process: process.identity, kind: .password, secret: password)
+        // Ajan bu ana kadar bağlantı kabul etmedi; yalnız bu süreç yanıt alır.
+        agent?.allow(process.identity)
 
         let deadline = Date().addingTimeInterval(configuration.openTimeout)
         var ready = false
-        while running, !process.hasExited, Date() < deadline {
+        while running, !cancelledGenerations.contains(generation), !process.hasExited, Date() < deadline {
             if let info = PrivateFiles.lstatInfo(controlPath), (info.st_mode & S_IFMT) == S_IFSOCK {
                 ready = true
                 break
@@ -516,6 +556,13 @@ public actor SSHSessionManager: SSHSessionService {
             try? await Task.sleep(for: .milliseconds(15))
         }
         let attempt = attempts.removeValue(forKey: nonce)
+
+        if cancelledGenerations.contains(generation) {
+            await process.terminate(grace: 1)
+            untrack(process)
+            unlink(controlPath)
+            return Outcome(state: .closed)
+        }
 
         if ready, !process.hasExited {
             guard stillWanted(server) else {
@@ -582,75 +629,6 @@ public actor SSHSessionManager: SSHSessionService {
         setState(id, .closed)
     }
 
-    // MARK: Geçici ssh-agent
-
-    struct Agent {
-        let process: ChildProcess
-        let directory: String
-        let socket: String
-    }
-
-    private func startAgent() async -> Agent? {
-        let token = PrivateFiles.randomToken(4)
-        let directory = layout.agentDirectory(token: token)
-        let socket = layout.agentSocket(token: token)
-        guard mkdir(directory, 0o700) == 0 else { return nil }
-        guard let process = try? ChildProcess.spawn(
-            path: configuration.sshAgentPath, arguments: ["-D", "-a", socket, "-t", "60"],
-            environment: childEnvironment, captureOutput: false
-        ).process else {
-            rmdir(directory)
-            return nil
-        }
-        track(process, kind: "ajan", path: directory)
-        let agent = Agent(process: process, directory: directory, socket: socket)
-        let deadline = Date().addingTimeInterval(3)
-        while !process.hasExited, Date() < deadline {
-            if let info = PrivateFiles.lstatInfo(socket), (info.st_mode & S_IFMT) == S_IFSOCK { return agent }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        await stopAgent(agent)
-        return nil
-    }
-
-    private func stopAgent(_ agent: Agent) async {
-        await agent.process.terminate(grace: 1)
-        untrack(agent.process)
-        PrivateFiles.removeEntries(in: agent.directory)
-        rmdir(agent.directory)
-    }
-
-    /// Anahtarı `ssh-add -` ile stdin'den ajana verir. Parola istenirse askpass yalnız bu ssh-add'e bir kez yanıt verir.
-    private func addKey(_ key: Secret, passphrase: Secret?, to agent: Agent) async -> Outcome {
-        let nonce = AskpassNonce.make()
-        var environment = askpassEnvironment(nonce: nonce)
-        environment["SSH_AUTH_SOCK"] = agent.socket
-        let spawned: (process: ChildProcess, inputFD: Int32?)
-        do {
-            spawned = try ChildProcess.spawn(
-                path: configuration.sshAddPath, arguments: ["-q", "-t", "60", "-"], environment: environment, input: .pipe
-            )
-        } catch {
-            return Outcome(state: .failed(.other("ssh-add başlatılamadı.")))
-        }
-        let process = spawned.process
-        keyAddCount += 1
-        children[process.identity.pid] = process
-        attempts[nonce] = AskpassAttempt(process: process.identity, kind: .passphrase, secret: passphrase)
-        if let fd = spawned.inputFD {
-            Thread.detachNewThread { _ = key.withUnsafeBytes { PipeWriter.write($0, to: fd) } }
-        }
-        let finished = await process.waitForExit(timeout: 15)
-        if !finished { await process.terminate(grace: 1) }
-        children[process.identity.pid] = nil
-        let attempt = attempts.removeValue(forKey: nonce)
-        if finished, process.exitCode == 0 { return Outcome(state: .open) }
-        if attempt?.verificationFailed == true, attempt?.delivered == false {
-            return Outcome(state: .failed(.other("Anahtar parolası aktarılamadı: gg-ssh imzası doğrulanamadı.")), askpassFailed: true)
-        }
-        return Outcome(state: .failed(.wrongCredentials), block: true)
-    }
-
     // MARK: Askpass
 
     /// gg-ssh askpass isteği. Sırrı yalnız şu durumda verir: numara açık bir denemeye ait, karşı ucun ebeveyni o
@@ -705,7 +683,7 @@ public actor SSHSessionManager: SSHSessionService {
         observers[id] = nil
     }
 
-    /// Ayar dosyaları, ana bağlantı soketleri, onaylı anahtar dosyaları ve ajan klasörleri (yalnız kendi adlarımız).
+    /// Ayar dosyaları, ana bağlantı soketleri, onaylı anahtar dosyaları ve ajan soket klasörleri (yalnız kendi adlarımız).
     private func cleanStaleFiles() {
         PrivateFiles.removeEntries(in: layout.runDirectory)
         PrivateFiles.removeEntries(in: layout.masterDirectory)
@@ -722,6 +700,7 @@ public actor SSHSessionManager: SSHSessionService {
     // MARK: Testler için
 
     func masterIdentity(for id: UUID) -> SSHProcessIdentity? { masters[id]?.process.identity }
+    func setAgentReadyHook(_ hook: (@Sendable (String) async -> Void)?) { agentReadyHook = hook }
     func currentState(for id: UUID) -> SSHSessionState { states[id] ?? .closed }
     func liveChildIdentities() -> [SSHProcessIdentity] { children.values.map(\.identity) }
 }

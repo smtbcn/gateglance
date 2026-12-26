@@ -62,10 +62,16 @@ struct GGSocketHandlers: Sendable {
     var askpass: @Sendable (_ peer: PeerCredentials, _ nonce: String, _ prompt: String) async -> Secret?
 }
 
-/// `~/.gateglance/s` unix soketi. Karşı uç aynı kullanıcı olmalı; bağlantı sayısı, istek boyutu ve süre sınırlıdır.
+/// `~/.gateglance/s` unix soketi. Karşı uç aynı kullanıcı olmalı; istek boyutu ve okuma süresi sınırlıdır.
+///
+/// İki ayrı sayaç vardır: okuma yuvası (`maxConnections`) yalnız istek satırı okunurken tutulur, istek ayrıştırılınca
+/// işleyici beklenmeden bırakılır. İşleyiciyi bekleyenler (ör. ana bağlantı açılışını bekleyen `hazirla`) ayrı ve
+/// yüksek bir sınırla (`maxPending`) sayılır. Böylece boşta bekleyen bağlantılar okuma yuvalarını kısa süre tutabilir
+/// ama aynı sunucu için gelen çok sayıda eşzamanlı `ssh` reddedilmez.
 final class GGSocketServer: @unchecked Sendable {
     struct Limits: Sendable {
         var maxConnections = 32
+        var maxPending = 256
         var maxRequestBytes = 2048
         var requestTimeout: TimeInterval = 2
     }
@@ -74,7 +80,10 @@ final class GGSocketServer: @unchecked Sendable {
     let limits: Limits
     private let handlers: GGSocketHandlers
     private let lock = NSLock()
+    /// Okuma yuvasındaki bağlantılar.
     private var active = 0
+    /// İşleyiciyi bekleyen (ayrıştırılmış) istekler.
+    private var pending = 0
     private var source: DispatchSourceRead?
     private let acceptQueue = DispatchQueue(label: "gateglance.ssh.socket")
     private let workQueue = DispatchQueue(label: "gateglance.ssh.socket.work", attributes: .concurrent)
@@ -203,6 +212,20 @@ final class GGSocketServer: @unchecked Sendable {
             finish(fd)
             return
         }
+        // Okuma yuvası bırakılır; işleyiciyi bekleme ayrı sayaçla sınırlıdır.
+        lock.lock()
+        let admitted = pending < limits.maxPending
+        if admitted {
+            pending += 1
+            active -= 1
+        } else {
+            rejectedCount += 1
+        }
+        lock.unlock()
+        guard admitted else {
+            finish(fd)
+            return
+        }
         let handlers = self.handlers
         Task.detached { [self] in
             switch request {
@@ -218,8 +241,15 @@ final class GGSocketServer: @unchecked Sendable {
                     Self.send(fd, "hayir\n")
                 }
             }
-            self.finish(fd)
+            self.finishPending(fd)
         }
+    }
+
+    private func finishPending(_ fd: Int32) {
+        close(fd)
+        lock.lock()
+        pending -= 1
+        lock.unlock()
     }
 
     /// Satır sonuna kadar okur; süre ya da boyut sınırı aşılırsa nil.

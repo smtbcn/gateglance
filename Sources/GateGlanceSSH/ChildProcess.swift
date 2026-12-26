@@ -77,7 +77,7 @@ enum SpawnError: Error, Equatable {
     case pipe
 }
 
-/// Uygulamanın başlattığı çocuk süreç (ssh, ssh-agent, ssh-add, ssh-keyscan). Temiz ortam, cwd `/`, yeni oturum;
+/// Uygulamanın başlattığı çocuk süreç (ssh, ssh-keyscan). Temiz ortam, cwd `/`, yeni oturum;
 /// yalnız 0, 1, 2 açık kalır. Çıkış ayrı bir iş parçacığında `waitpid` ile toplanır (zombi kalmaz).
 final class ChildProcess: @unchecked Sendable {
     enum Input {
@@ -253,6 +253,13 @@ final class ChildProcess: @unchecked Sendable {
             if done || Date() >= deadline { break }
             try? await Task.sleep(for: .milliseconds(5))
         }
+        return lock.withLock { String(decoding: outputTail, as: UTF8.self) }
+    }
+
+    /// `output` ile aynı, eşzamanlı çağıranlar için (bağlayıcı).
+    func outputSnapshot(waitingUpTo timeout: TimeInterval = 1) -> String {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !lock.withLock({ outputDone }), Date() < deadline { usleep(2_000) }
         return lock.withLock { String(decoding: outputTail, as: UTF8.self) }
     }
 

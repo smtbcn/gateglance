@@ -6,7 +6,7 @@
 //                              ssh her zamanki gibi davranır.
 //   gg-ssh kapali <ad> <neden> Üretilen ayardaki `ProxyCommand`. Kısa Türkçe ileti yazar ve hata ile çıkar; ssh
 //                              hiçbir yere bağlanmaz, kullanıcının anahtarlarıyla yedek girişe düşmez.
-//   askpass kipi               Yalnız uygulamanın başlattığı `ssh`/`ssh-add` çağırır (`SSH_ASKPASS`). Ortamda
+//   askpass kipi               Yalnız uygulamanın başlattığı ana `ssh` çağırır (`SSH_ASKPASS`). Ortamda
 //                              `GG_ASKPASS_NONCE` vardır; istem argv[1]'dedir. Sır yalnız stdout borusuna yazılır.
 //
 // Yalnız Darwin kullanılır (Foundation yok): her `ssh` çağrısına eklenen süre kısa kalsın.
@@ -196,7 +196,10 @@ func closedMessage(name: [UInt8], reason: [UInt8]) -> String {
     case "gecersiz": return "GateGlance: \(label) kaydındaki adres ya da kullanıcı adı geçersiz."
     case "sir": return "GateGlance: \(label) için şifre ya da anahtar kayıtlı değil."
     case "aktarim": return "GateGlance: \(label) için şifre ssh'a aktarılamadı (gg-ssh imzası doğrulanamadı)."
-    default: return "GateGlance: \(label) için ana bağlantı açık değil; uygulamadan bağlantıyı denetleyin."
+    case "bicim": return "GateGlance: \(label) için kayıtlı özel anahtar okunamadı ya da biçimi desteklenmiyor. Uygulamada anahtarı yeniden seçin."
+    default:
+        return "GateGlance: \(label) için ana bağlantı açık değil; uygulamadan bağlantıyı denetleyin. "
+            + "Komut kendi ControlPath değerini veriyorsa (ör. Ansible) bu sunucu çalışmaz; o seçeneği kaldırın."
     }
 }
 
@@ -205,7 +208,7 @@ func closed(name: [UInt8], reason: [UInt8]) -> Int32 {
     return exitNo
 }
 
-/// ssh ya da ssh-add'in istemi için sırrı uygulamadan ister ve yalnız stdout borusuna yazar.
+/// ssh'ın şifre istemi için sırrı uygulamadan ister ve yalnız stdout borusuna yazar.
 func askpass(prompt: [UInt8], nonce: [UInt8]) -> Int32 {
     // Onay istemleri (yes/no) hiçbir zaman yanıtlanmaz.
     if environment("SSH_ASKPASS_PROMPT") != nil { return exitNo }

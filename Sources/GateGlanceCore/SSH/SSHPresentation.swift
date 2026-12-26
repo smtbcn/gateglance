@@ -204,12 +204,20 @@ public enum SSHPresentation {
                 detail: "GateGlance satırları değiştirilmiş, eksik ya da eski bir uygulama yolunu gösteriyor. Yeniden kurun ya da kaldırın.",
                 tone: .warning
             )
+        case .notAtStart?:
+            return ConnectorText(
+                title: "Yerinde değil",
+                detail: "GateGlance satırları dosyanın başında değil; kullanıcı ayarları onları ezebilir. Kaldır ile silip yeniden kurun.",
+                tone: .warning
+            )
         case .unreadable?:
             return ConnectorText(
                 title: "Okunamadı",
                 detail: "~/.ssh/config dosyası okunamadı. Dosyanın izinlerini kontrol edin.",
                 tone: .warning
             )
+        case .unsupported(let reason)?:
+            return ConnectorText(title: "Kurulamaz", detail: reason, tone: .warning)
         }
     }
 
@@ -313,7 +321,8 @@ public enum SSHKeyFileCheck: Equatable, Sendable {
         case .ok: return nil
         case .publicKey: return "Bu bir açık anahtar. Özel anahtar dosyasını seçin."
         case .tooLarge: return "Dosya çok büyük; özel anahtar dosyası olmayabilir."
-        case .unsupported: return "Bu anahtar biçimi desteklenmiyor. OpenSSH biçimine çevirin."
+        case .unsupported:
+            return "Bu anahtar biçimi ya da türü desteklenmiyor (desteklenen: ed25519, ecdsa, rsa). Şifreli PEM anahtarını `ssh-keygen -p -f <dosya>` ile OpenSSH biçimine çevirip yeniden seçin."
         case .notAKey: return "Bu dosya özel anahtara benzemiyor."
         }
     }
@@ -321,17 +330,94 @@ public enum SSHKeyFileCheck: Equatable, Sendable {
 
 public enum SSHKeyFile {
     public static let maxBytes = 64 * 1024
+    /// OpenSSH anahtarının bcrypt tur sayısı sınırı (ssh-keygen varsayılanı 16). Bağlantıda anahtarı açan taraf da
+    /// aynı sınırı kullanır; üstü kaydedilirken de bağlanırken de "desteklenmiyor" sayılır.
+    public static let maxKDFRounds = 1024
 
-    /// İçeriğe kaba bir bakış; anahtarın geçerliliğini `ssh-add` bağlantı sırasında sınar.
+    /// İçeriğe bakış: tür, şifreleme ve KDF başlıktan okunur (parola gerekmez). Başlıktan anlaşılan desteklenmeyen
+    /// biçimler burada reddedilir; PEM gövdesindeki anahtar türü, parolanın doğruluğu ve bütünlük bağlanırken sınanır.
     public static func check(_ data: Data) -> SSHKeyFileCheck {
         if data.count > maxBytes { return .tooLarge }
         let head = String(decoding: data.prefix(64), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        if head.hasPrefix("PuTTY-User-Key-File") { return .unsupported }
+        if head.hasPrefix("PuTTY-User-Key-File") || head.hasPrefix("---- BEGIN SSH2") { return .unsupported }
         if head.hasPrefix("ssh-") || head.hasPrefix("ecdsa-") || head.hasPrefix("sk-") { return .publicKey }
         let text = String(decoding: data, as: UTF8.self)
         if text.contains("PUBLIC KEY-----") && !text.contains("PRIVATE KEY-----") { return .publicKey }
-        if head.hasPrefix("-----BEGIN"), text.contains("PRIVATE KEY-----") { return .ok }
-        return .notAKey
+        guard head.hasPrefix("-----BEGIN"), text.contains("PRIVATE KEY-----") else { return .notAKey }
+        guard let label = pemLabel(text) else { return .notAKey }
+        switch label {
+        case "OPENSSH PRIVATE KEY":
+            return OpenSSHHeader.check(text)
+        case "RSA PRIVATE KEY", "EC PRIVATE KEY", "PRIVATE KEY":
+            return text.contains("Proc-Type: 4,ENCRYPTED") ? .unsupported : .ok
+        default:
+            // ENCRYPTED PRIVATE KEY, DSA PRIVATE KEY ve tanınmayan türler.
+            return .unsupported
+        }
+    }
+
+    private static func pemLabel(_ text: String) -> String? {
+        guard let line = text.split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix("-----BEGIN ") }) else { return nil }
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasSuffix("-----"), trimmed.count > 16 else { return nil }
+        return String(trimmed.dropFirst(11).dropLast(5))
+    }
+
+    /// `openssh-key-v1` başlığı: şifre, KDF, tur, anahtar sayısı ve açık anahtar türü.
+    enum OpenSSHHeader {
+        static let supportedTypes: Set<String> = ["ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"]
+        static let supportedCiphers: Set<String> = [
+            "none", "aes128-ctr", "aes192-ctr", "aes256-ctr", "aes128-cbc", "aes192-cbc", "aes256-cbc",
+            "aes128-gcm@openssh.com", "aes256-gcm@openssh.com",
+        ]
+
+        static func check(_ text: String) -> SSHKeyFileCheck {
+            let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            guard let begin = lines.firstIndex(of: "-----BEGIN OPENSSH PRIVATE KEY-----"),
+                  let end = lines[(begin + 1)...].firstIndex(of: "-----END OPENSSH PRIVATE KEY-----") else { return .notAKey }
+            // Başlık ilk birkaç yüz baytta; yalnız o kısım çözülür.
+            let body = lines[(begin + 1)..<end].joined()
+            let prefix = String(body.prefix(min(body.count, 24 * 1024) / 4 * 4))
+            guard let data = Data(base64Encoded: prefix) else { return .notAKey }
+            var reader = Reader(bytes: [UInt8](data))
+            guard let magic = reader.take(15), magic == Array("openssh-key-v1\u{0}".utf8),
+                  let cipher = reader.string(), let kdf = reader.string(), let options = reader.string(),
+                  let count = reader.u32(), let publicKey = reader.string() else { return .notAKey }
+            var publicReader = Reader(bytes: publicKey)
+            guard let typeBytes = publicReader.string() else { return .notAKey }
+            let type = String(decoding: typeBytes, as: UTF8.self)
+            guard count == 1, supportedTypes.contains(type) else { return count == 0 ? .notAKey : .unsupported }
+            let cipherName = String(decoding: cipher, as: UTF8.self)
+            guard supportedCiphers.contains(cipherName) else { return .unsupported }
+            let kdfName = String(decoding: kdf, as: UTF8.self)
+            if cipherName == "none" { return kdfName == "none" ? .ok : .notAKey }
+            // Şifreli ama KDF'siz kabuk bozuktur (bağlanırken de öyle sayılır); başka KDF desteklenmiyor.
+            guard kdfName == "bcrypt" else { return kdfName == "none" ? .notAKey : .unsupported }
+            var optionReader = Reader(bytes: options)
+            guard let salt = optionReader.string(), !salt.isEmpty, let rounds = optionReader.u32(), rounds >= 1 else { return .notAKey }
+            return rounds <= UInt32(maxKDFRounds) ? .ok : .unsupported
+        }
+
+        struct Reader {
+            let bytes: [UInt8]
+            var offset = 0
+
+            mutating func take(_ count: Int) -> [UInt8]? {
+                guard count >= 0, count <= bytes.count - offset else { return nil }
+                defer { offset += count }
+                return Array(bytes[offset..<(offset + count)])
+            }
+
+            mutating func u32() -> UInt32? {
+                guard let raw = take(4) else { return nil }
+                return raw.reduce(0) { $0 << 8 | UInt32($1) }
+            }
+
+            mutating func string() -> [UInt8]? {
+                guard let length = u32(), length <= 16 * 1024 else { return nil }
+                return take(Int(length))
+            }
+        }
     }
 }
 

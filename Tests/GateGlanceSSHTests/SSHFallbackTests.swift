@@ -116,7 +116,7 @@ final class SSHFallbackTests: XCTestCase {
         var unreachable = context.passwordlessServer(alias: "ulasilamaz")
         unreachable.port = TestSSHD.freePort()
         context.service.add(unreachable, privateKey: sshd.userKey)
-        context.service.add(context.passwordlessServer(alias: "yanlis"), privateKey: sshd.protectedKey, passphrase: "yanlis-parola")
+        let wrong = context.service.add(context.passwordlessServer(alias: "yanlis"), privateKey: sshd.protectedKey, passphrase: "yanlis-parola")
         // Kullanıcının kendi blokları: uygulama yokken bu adlar gerçek sunucuya anahtarsız gider.
         let extra = """
         Host sifreli kapali ulasilamaz yanlis
@@ -169,6 +169,13 @@ final class SSHFallbackTests: XCTestCase {
         XCTAssertEqual(calls, 45)
         XCTAssertLessThan(Date().timeIntervalSince(started), 30)
         let answers = await context.manager.askpassAnswers
-        XCTAssertEqual(answers, 1, "yanlış parola bir kez verildi, sonra aynı sırla denenmedi")
+        XCTAssertEqual(answers, 0, "anahtar parolası askpass'a gitmez")
+        // Ulaşılamayan sunucu her çağrıda yeniden denenir; yanlış parola aynı sırla bir daha denenmez.
+        let wrongState = await context.manager.currentState(for: wrong.id)
+        XCTAssertEqual(wrongState, .failed(.wrongCredentials))
+        let loadsBefore = await context.manager.keyLoadCount
+        _ = runGGSSH(["hazirla", "yanlis"], environment: ["PATH": "/usr/bin:/bin", "GG_SSH_DIR": context.base.path])
+        let loadsAfter = await context.manager.keyLoadCount
+        XCTAssertEqual(loadsAfter, loadsBefore, "yanlış parola aynı sırla yeniden denenmez")
     }
 }

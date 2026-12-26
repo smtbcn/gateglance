@@ -65,13 +65,15 @@ Kurulum gerektirenler:
   satır eklenir, önce yedek alınır; kaldırınca yalnız bu satırlar silinir.
 
 Sınırlar: uygulama kapalıyken kısa adlar çalışmaz (`ssh` eskisi gibi davranır). Bir sunucuda en çok 10 eşzamanlı oturum
-açılır. Kendi SSH kütüphanesini kullanan programlar bu düzenden yararlanamaz. Şifre kabul eden gerçek bir sunucu
+açılır. Kendi SSH kütüphanesini kullanan programlar ve kendi `ControlPath` değerini veren araçlar (ör. Ansible)
+bu düzenden yararlanamaz. Şifre kabul eden gerçek bir sunucu
 denenmedi; şifre yolu sahte `ssh` ile, anahtar ve parolalı anahtar yolu gerçek `sshd` ile sınandı. Ayrıntı:
 `docs/ANALIZ.md` bölüm 5.
 
 ## Gereksinimler
 
-macOS 14 veya üstü, Xcode komut satırı araçları (Swift 5.9+).
+macOS 14 veya üstü, Xcode komut satırı araçları (Swift 5.9+). Terminal bağlantısı (`ssh sunucu1`) için OpenSSH 9.9
+ya da sonrası gerekir; uygulama `/usr/bin/ssh -V` ile denetler, eskiyse `~/.ssh/config`e dokunmaz ve nedenini yazar.
 
 ## Derleme ve deneme
 

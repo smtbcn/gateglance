@@ -6,7 +6,7 @@ import Foundation
 struct ProcessRegistry {
     struct Record: Codable, Equatable {
         var identity: SSHProcessIdentity
-        /// "ana" (ssh ana bağlantısı) ya da "ajan" (geçici ssh-agent).
+        /// "ana" (ssh ana bağlantısı). "ajan" eski sürümlerin geçici ssh-agent kaydıdır; yalnız temizlikte tanınır.
         var kind: String
         /// Ana bağlantının soketi ya da ajanın klasörü: süreç temizlenince silinir.
         var path: String?

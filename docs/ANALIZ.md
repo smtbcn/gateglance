@@ -132,6 +132,8 @@ Hassas işlemler Touch ID ya da Mac şifresi ister; onayı yardımcı doğrular 
 
 `~/.ssh/config` başına, kullanıcı onayıyla ve yedek alınarak (`config.gateglance-yedek-<tarih>`, 0600) eklenir. Yazmadan önce yeni dosya `ssh -G` ile denetlenir; dosya bir simge bağıysa hedefi düzenlenir. Kaldırma yalnız bu bloğu siler.
 
+OpenSSH 9.9 ya da sonrası gerekir. `Include` içindeki `%n` daha eski sürümlerde açılmaz: blok sessizce hiçbir şey yapmaz, Kapalı ve Şifreli kipler devre dışı kalırdı. Uygulama kurmadan önce ve durumu gösterirken `/usr/bin/ssh -V` okur; sürüm 9.9'dan eskiyse ya da okunamazsa bloğu yazmaz, "Kurulu" demez, nedeni Türkçe yazar. Kurmadan önce ayrıca geçici bir klasörde deneme adı ve işaret değerli (`HostName gg-isaret-<rastgele>.invalid`) bir deneme dosyasıyla aynı biçimdeki blok `ssh -G` ile çalıştırılır; çıktıda işaret yoksa Include okunmuyordur ve dosya yazılmaz. Kaldırma sürümden bağımsız çalışır. CRLF satır sonlu dosyadaki blok tanınır ve kaldırmada geri kalan baytlar aynen kalır. Sağlam ama dosyanın başında durmayan blok için "yerinde değil" denir (kullanıcının önceki satırları onu ezebilir): kurma dokunmaz, Kaldır siler, sonra yeniden kurulur.
+
 ```
 # >>> GateGlance >>> (uygulama yönetir; elle değiştirmeyin)
 Match exec "test -x '/Applications/GateGlance.app/Contents/MacOS/gg-ssh' && '/Applications/GateGlance.app/Contents/MacOS/gg-ssh' hazirla '%n'"
@@ -143,6 +145,7 @@ Match all
 1. `ssh` bağlanmadan önce `gg-ssh hazirla <ad>` çalıştırır. `gg-ssh` `~/.gateglance/s` soketine sorar.
 2. Ad kayıtlı değilse, uygulama kapalıysa, paket silinmişse (`test -x` sessizce eşleşmez) ya da uygulama 2 sn içinde yanıt vermezse komut "hayır" der, `ssh` kullanıcının kendi ayarıyla eskisi gibi davranır. Çıktıya satır eklenmez; uygulama yokken ek süre 1 sn'nin altında, donmuş uygulamada en çok ~2 sn.
 3. Ad kayıtlıysa uygulama o sunucunun ayarını 0700 klasörde 0600 bir dosyaya yazar, `ssh` okur, dosya 10 sn sonra silinir. Ana bağlantı açılacaksa uygulama önce "kapalı" yer tutucu ayarı yazar ve "bekle" der; açılış bitince (en çok 20 sn) dosyayı gerçek ayarla değiştirir. Böylece ad kayıtlıyken `ssh` hiçbir durumda kullanıcının anahtarlarıyla yedek girişe düşmez.
+4. Aynı anda gelen istekler (ör. paralel `git` ya da `rsync`) açılışı birlikte bekler. Soket sunucusu istek satırını okurken en çok 32 bağlantı tutar; satır ayrıştırılınca bu yuva bırakılır, yanıt bekleyenler ayrı bir sayaçla en çok 256'dır.
 
 `%n` kabuktan geçer ve dosya yolunun parçası olur. Bağlantı kurmadan denendi (OpenSSH 10.3) [Ö]:
 
@@ -166,20 +169,23 @@ Dosyada şifre veya anahtar olmaz. Adres, kullanıcı ve port kısa süre diskte
 | Aynı ana bağlantıda 8 paralel oturum | 8/8 |
 | Aynı ana bağlantıda 20 paralel oturum | 10/20; sınır sunucudaki `MaxSessions` (varsayılan 10) |
 | Ana bağlantıyı kapatma (`-O exit`) | Açık oturumlar da kapandı |
-| Anahtarı `ssh-add -` ile diske yazmadan ajana verme | Çalıştı |
+| Anahtarı uygulamanın içindeki ajanla yalnız ana `ssh`'a imzalatma: ed25519, ecdsa, rsa ve parolalı ed25519 | Çalıştı; `ssh-agent`/`ssh-add` başlatılmadı |
+| Ajan soketini bilen başka süreç (`ssh-add -l`, ham imza isteği) | Yanıtsız kapatıldı; giriş yine başarılı |
+| Ajan soketi aynı hesaptan sahte dinleyiciyle değiştirildi | Sahte uca anahtar baytı gitmedi; `ssh` imza alamadı, giriş başarısız |
+| Ana bağlantı açılırken 40 eşzamanlı `gg-ssh hazirla` | 40/40 "evet" |
 | `gg-ssh` benzeri basit betiğin her `ssh` çağrısına eklediği süre | Yaklaşık 5 ms |
 
-Şifreyle kimlik doğrulayan gerçek bir sunucu hâlâ denenmedi: root olmayan `sshd` Mac hesabının şifresini doğrulayamıyor, bu Mac'te Docker imajı ve paramiko da yok. Testlerde parola yolu gerçek `ssh-add` ve parolalı anahtarla, şifre yolu ise askpass'i gerçek `ssh` gibi kendi çocuğu olarak çağıran sahte bir `ssh` ile sınanıyor. Şifre kabul eden yerel bir test sunucusu hâlâ açık iş.
+Şifreyle kimlik doğrulayan gerçek bir sunucu hâlâ denenmedi: root olmayan `sshd` Mac hesabının şifresini doğrulayamıyor, bu Mac'te Docker imajı ve paramiko da yok. Testlerde anahtar ve parolalı anahtar yolu gerçek `sshd`'ye girilerek, şifre yolu ise askpass'i gerçek `ssh` gibi kendi çocuğu olarak çağıran sahte bir `ssh` ile sınanıyor. Şifre kabul eden yerel bir test sunucusu hâlâ açık iş.
 
 #### Gerçek paketle uçtan uca (`Tests/scripts/uygulama-uctan-uca.sh`) [Ö]
 
-`./build.sh` çıktısındaki imzalı uygulama, gömülü `gg-ssh` ile, deneme kipinde (taklit VPN ve sunucu hizmeti, gerçek oturum katmanı, `GATEGLANCE_TEST_SSH_HOME`) açılır; sunucu 127.0.0.1'deki geçici `sshd`'dir. Tüm `ssh` çağrıları `-F` ve temiz ortamla yapılır. Betik yaklaşık 20 sn sürer (derleme hariç). Son koşuda 47 denetimin hepsi geçti:
+`./build.sh` çıktısındaki imzalı uygulama, gömülü `gg-ssh` ile, deneme kipinde (taklit VPN ve sunucu hizmeti, gerçek oturum katmanı, `GATEGLANCE_TEST_SSH_HOME`) açılır; sunucu 127.0.0.1'deki geçici `sshd`'dir. Tüm `ssh` çağrıları `-F` ve temiz ortamla yapılır. Betik yaklaşık 20 sn sürer (derleme hariç). Son koşuda 49 denetimin hepsi geçti:
 
 | Deneme | Sonuç |
 |---|---|
 | `ssh sunucu1 komut`, `BatchMode=yes` | Çalıştı; ikinci çağrı aynı ana bağlantıdan, ana bağlantı sayısı 1 |
 | `scp` yükleme ve indirme, `git clone`, `push`, `ls-remote` | Çalıştı; ana bağlantı sayısı yine 1 |
-| Parolalı anahtar (askpass, imzalı `gg-ssh` özeti Info.plist'ten canlı okunarak) | Çalıştı; ana bağlantı 2 |
+| Parolalı anahtar (uygulamanın içinde açılır) | Çalıştı; ana bağlantı 2. `ssh-agent`/`ssh-add` başlatılmadı, ajan soket klasörü giriş bitince silindi |
 | Şifreli kipte `BatchMode=yes` | Reddedildi (çıkış 255), ana bağlantı açılmadı |
 | Kayıtlı anahtardan farklı sunucu anahtarı | Bağlantı durdu, ileti "anahtarı değişti" dedi; uygulama sunucu penceresinde "Anahtarı al" taramasını kendiliğinden başlattı (sshd'ye ikinci bağlantı geldi) |
 | Uygulama SIGTERM ile kapanınca | 1 sn içinde çıktı; ana bağlantılar, açık `ssh` oturumu, soket, ayar ve anahtar dosyaları temizlendi; kayıtlı ad eski davranışa döndü |
@@ -196,7 +202,7 @@ Dosyada şifre veya anahtar olmaz. Adres, kullanıcı ve port kısa süre diskte
 | `ProxyCommand` | Tek başına yetmez. Kullanıcı adını ve kimlik doğrulamayı değiştiremez. |
 | PATH'e konan `ssh` sarmalayıcısı | Elendi. `/usr/bin/ssh` yazan araçlar atlar. |
 | Terminalde `SSH_ASKPASS` | Elendi. `BatchMode=yes` ile çalışmaz, şifre aynı hesaptaki sürece verilmiş olur. Yalnız uygulamanın kendi açtığı ana bağlantıda kullanılır. |
-| Uygulamanın kendi ssh-agent soketi | Elendi. Şifreyle girilen sunucularda işe yaramaz. Anahtarlı sunucuda ana bağlantı açılırken geçici `ssh-agent` kullanılır, giriş bitince kapatılır. |
+| Terminale açık bir ssh-agent soketi | Elendi. Şifreyle girilen sunucularda işe yaramaz, soketi bilen her süreç imza alır. Anahtarlı sunucuda yalnız ana bağlantı açılırken uygulamanın içindeki tek anahtarlı ajan çalışır (aşağıda), giriş bitince kapanır. |
 
 ### Kipler
 
@@ -205,17 +211,24 @@ Dosyada şifre veya anahtar olmaz. Adres, kullanıcı ve port kısa süre diskte
 | Üretilen ayar | `PubkeyAuthentication no`, `IdentityAgent none`, `IdentityFile none`, `ControlPath none`, yalnız şifre yöntemleri | `ControlPath` = uygulamanın ana bağlantısı, `BatchMode yes`, yedek giriş yöntemleri kapalı | Adres yazılmaz, hemen hata veren `ProxyCommand` |
 | `ssh sunucu1` | Terminal şifreyi sorar | Kendiliğinden girer | "GateGlance: 'sunucu1' için erişim kapalı. Uygulamadan açabilirsiniz." |
 | `BatchMode=yes` | Hata verir, istenen davranış bu | Çalışır | Hata verir |
-| Kasadaki şifre | Bağlantı için verilmez | Yalnız uygulamanın başlattığı `ssh` ya da `ssh-add` alır | Verilmez |
+| Kasadaki şifre ya da anahtar | Bağlantı için verilmez | Şifreyi yalnız uygulamanın başlattığı ana `ssh` alır; anahtar uygulamadan çıkmaz, yalnız imza verilir | Verilmez |
 
 Sunucu anahtarı onaylıysa ayar `HostKeyAlias gg-<kimlik>`, uygulamanın yazdığı tek satırlık `UserKnownHostsFile` ve `StrictHostKeyChecking yes` içerir; anahtar değişirse bağlantı durur. Şifreli kayıtta onaylı anahtar yoksa bu satırlar yazılmaz ve `ssh`'ın normal sorusu kalır. Hiçbir üretilen ayar `StrictHostKeyChecking no`/`accept-new` içermez.
 
-Ana bağlantı ilk `ssh` çağrısında açılır; ayar dosyası değil, `ssh -F /dev/null` ve komut satırı seçenekleriyle kurulur, kullanıcının ayarı karışmaz. Askpass isteğini yanıtlamadan önce uygulama sırayla denetler: numara açık bir denemeye ait mi, soran sürecin ebeveyni o deneme için başlatılan `ssh`/`ssh-add` mi (pid ve başlangıç zamanı), soran süreç derlemede Info.plist'e yazılmış özetle imzalı `gg-ssh` mi, istem beklenen türde mi (şifre ya da anahtar parolası; evet/hayır ve parmak izi soruları hiç yanıtlanmaz). Sır bir kez verilir. Yanlış ebeveynden gelen istek denemeyi bozmaz; özet tutmazsa deneme biter ve ayar "şifre aktarılamadı" iletisiyle kapanır. Yanlış şifre ya da parola kasadaki değer değişene kadar yeniden gönderilmez (hesap kilitlenmesin).
+Ana bağlantı ilk `ssh` çağrısında açılır; ayar dosyası değil, `ssh -F /dev/null` ve komut satırı seçenekleriyle kurulur, kullanıcının ayarı karışmaz. Askpass isteğini yanıtlamadan önce uygulama sırayla denetler: numara açık bir denemeye ait mi, soran sürecin ebeveyni o deneme için başlatılan ana `ssh` mi (pid ve başlangıç zamanı), soran süreç derlemede Info.plist'e yazılmış özetle imzalı `gg-ssh` mi, istem şifre sorusu mu (anahtar parolası, evet/hayır ve parmak izi soruları hiç yanıtlanmaz). Sır bir kez verilir. Yanlış ebeveynden gelen istek denemeyi bozmaz; özet tutmazsa deneme biter ve ayar "şifre aktarılamadı" iletisiyle kapanır. Yanlış şifre ya da parola kasadaki değer değişene kadar yeniden gönderilmez (hesap kilitlenmesin).
 
-Kayıtlı ama ana bağlantısı açılamayan sunucu (ulaşılamıyor, zaman aşımı, yanlış şifre, anahtar değişti) nedenini söyleyen "kapalı" ayar alır; `ssh` istem beklemeden hata verir.
+Anahtarlı girişte `ssh-agent` ve `ssh-add` kullanılmaz. Anahtar kasadan uygulamaya gelir ve uygulamanın içinde açılır: openssh-key-v1 (şifresiz ya da bcrypt + aes256-ctr, aes256-cbc, aes256-gcm@openssh.com; aes128/192 türevleri de), ed25519 ve ecdsa nistp256/384/521 (CryptoKit), rsa (Security; yalnız rsa-sha2-256/512, SHA-1 yok); şifresiz PKCS#1, PKCS#8 ve SEC1 PEM de okunur. bcrypt_pbkdf OpenBSD'den Swift'e aktarıldı (lisans notu dosya başında), OpenBSD'nin bilinen değerleri ve ssh-keygen'in ürettiği parolalı anahtarlarla sınandı. Şifreli eski PEM, şifreli PKCS#8, DSA, güvenlik anahtarı (`sk-*`), PuTTY, chacha20 ile şifrelenmiş ya da 1024'ten çok KDF turlu anahtar açıkça reddedilir; ileti `ssh-keygen -p` ile çevirmeyi ya da yeni anahtar üretmeyi söyler. Aynı denetim anahtar kaydedilirken başlıktan yapılır. Bozuk, kesik ya da kocaman uzunluk alanlı girdi sınır denetimleriyle "bozuk" sayılır.
+
+Ana bağlantı açılırken uygulama `~/.gateglance/a-<rastgele>/` (0700) altında 0600 bir soket açar ve ajan protokolünden yalnız kimlik listesini (11 → 12) ve imzayı (13 → 14) yanıtlar; anahtar ekleme, silme, kilit ve `session-bind@openssh.com` dahil her ileti FAILURE alır. Soket, `ssh` başlatılıp kimliği (pid, başlangıç zamanı, yol) kaydedilene kadar bağlantı kabul etmez; bekleyen bağlantılar çekirdek kuyruğunda durur, yarış olmaz. Her bağlantıda karşı uç denetim belirtecinden okunur; başlatılan ana `ssh` değilse yanıtsız kapatılır. Giriş bitince (ana bağlantı hazır ya da başarısız) soket ve klasör silinir, açık bağlantılar kesilir, anahtar baytları sıfırlanır ve nesneler bırakılır. CryptoKit ve SecKey'in kendi iç kopyaları uygulamanın denetiminde değildir; onlar nesne bırakılınca çerçevenin silmesine kalır. Anahtar diske ve komut satırına yazılmaz. Parola yanlışsa sunucuya hiç gidilmez ve kasadaki değer değişene kadar yeniden denenmez; desteklenmeyen ya da bozuk anahtarda engel konmaz, ayar "anahtar okunamadı" iletisiyle kapanır.
+
+Kayıtlı ama ana bağlantısı açılamayan sunucu (ulaşılamıyor, zaman aşımı, yanlış şifre, anahtar değişti, anahtar okunamadı) nedenini söyleyen "kapalı" ayar alır; `ssh` istem beklemeden hata verir. Açılış sürerken sunucu kapatılırsa açılış iptal edilir, başlatılmış `ssh` sonlandırılır ve durum kapalı kalır. Uygulama durdurulunca yanlış şifre engelleri de silinir: yeniden başlayınca kayıtlı sır bir kez daha denenir.
 
 Sınırlar:
 
 - 10'dan fazla eşzamanlı oturumda fazlası reddedilir. Gerekirse sunucu başına ikinci ana bağlantı açılır.
+- OpenSSH 9.9'dan eski `ssh` ile bağlantı kurulmaz (yukarıda).
+- Kendi `ControlPath` değerini veren araçlar (ör. Ansible'ın `-o ControlPath=...` seçeneği) Şifresiz sunucuda çalışmaz: komut satırı ayardaki ana bağlantı yolunu ezer, yedek giriş yöntemleri kapalı olduğu için giriş başarısız olur. `gg-ssh`'in "ana bağlantı açık değil" iletisi bunu söyler; çözüm o seçeneği kaldırmaktır.
+- Aynı hesaptaki bir süreç ajan klasörüne yazabildiği için soketi kendi dinleyicisiyle değiştirebilir. Uygulama sokete bir şey yollamadığından anahtar ele geçmez; yalnız o giriş başarısız olur.
 - Uygulama kapalıyken kayıtlı adlar GateGlance üzerinden çalışmaz; `ssh` kullanıcının kendi ayarıyla eskisi gibi davranır. `gg-ssh` uygulamayı başlatmaz.
 - Uyku ve ağ değişikliğinde kopan ana bağlantı `ServerAliveInterval 10`, `ServerAliveCountMax 3` ile en geç ~30 sn'de fark edilir; sonraki `ssh` yenisini açar.
 - Kendi SSH kütüphanesini kullanan programlar (bazı veritabanı ve FTP istemcileri) bu düzenden yararlanamaz.
@@ -231,6 +244,7 @@ Varsayılan karşı taraf: kullanıcıyla aynı Mac hesabında çalışan, termi
 - VPN şifresini okumayı. Kasa root'a ait, yardımcıda şifreyi döndüren çağrı yok.
 - Şifresiz sunucunun şifresini veya özel anahtarını terminalden istemeyi. Terminal açık bağlantıyı kullanır, sırrı görmez.
 - Şifreli sunucuya `ssh sunucu1` ile şifresiz girmeyi.
+- Şifresiz sunucunun anahtarını uygulamanın ajanından almayı ya da ona imza attırmayı. Soketi bilen başka süreç yanıt alamaz, giriş bitince soket kalmaz.
 - Yardımcıya başka bir programdan komut vermeyi. Aynı Developer ID ile imzalanmış sahte uygulama ve geri konan eski sürüm de buna dahildir. Denendi (bölüm 2) [Ö].
 - Yardımcı üzerinden root yetkisi almayı.
 - Diskten veya yedekten kopyalanan kasayı başka makinede açmayı.

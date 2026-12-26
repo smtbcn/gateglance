@@ -287,10 +287,14 @@ run_to 20 cgit ls-remote "sunucu1:$W/depo.git"
 if [ "$RC" = 0 ] && printf '%s' "$OUT" | grep -q "refs/heads/deneme"; then ok "git ls-remote"; else bad "git ls-remote" "rc=$RC $(tail_of "$OUT")"; fi
 eq "bu araçlar sonrası da tek ana bağlantı" "1" "$(master_pids | wc -l | tr -d ' ')"
 
-section "Parolalı anahtar (askpass yolu)"
+section "Parolalı anahtar (uygulamanın içinde açılır)"
 run_to 25 cssh sunucu2 echo tamam-parolali
-eq "ssh sunucu2 (parolalı anahtar, imzalı gg-ssh ile)" "0:tamam-parolali" "$RC:$(printf '%s' "$OUT" | tail -n 1)"
+eq "ssh sunucu2 (parolalı anahtar)" "0:tamam-parolali" "$RC:$(printf '%s' "$OUT" | tail -n 1)"
 eq "iki ana bağlantı" "2" "$(master_pids | wc -l | tr -d ' ')"
+# ssh-agent ve ssh-add kullanılmaz; uygulamanın ajan soketi giriş bitince silinir.
+eq "deneme klasörüne bağlı ssh-agent ya da ssh-add yok" "0" \
+    "$(ps -axww -o args= | awk -v dir="$GGDIR/" -v alt="${GGDIR#/private}/" '(index($0, dir) || index($0, alt)) && $0 ~ /ssh-(agent|add)/' | wc -l | tr -d ' ')"
+eq "giriş bitince ajan soket klasörü kalmadı" "0" "$(find "$GGDIR" -mindepth 1 -maxdepth 1 -name 'a-*' 2>/dev/null | wc -l | tr -d ' ')"
 
 section "Şifreli kip ve kapalı durumlar"
 BEFORE_MASTERS="$(master_pids | wc -l | tr -d ' ')"

@@ -1,5 +1,7 @@
+import CryptoKit
 import Darwin
 import Foundation
+import Security
 import XCTest
 @testable import GateGlanceCore
 @testable import GateGlanceSSH
@@ -222,7 +224,10 @@ func eventually(timeout: TimeInterval = 10, _ condition: () async -> Bool) async
 enum LeakScan {
     /// Klasördeki dosyalarda (alt klasörler dahil) bayt dizisini arar; bulunan dosya sayısı.
     static func filesContaining(_ needle: String, under directory: URL) -> Int {
-        let bytes = Data(needle.utf8)
+        filesContaining(Data(needle.utf8), under: directory)
+    }
+
+    static func filesContaining(_ bytes: Data, under directory: URL) -> Int {
         var count = 0
         let enumerator = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey])
         while let url = enumerator?.nextObject() as? URL {
@@ -266,9 +271,12 @@ final class TestSSHD: NSObject, XCTestObservation, @unchecked Sendable {
     private(set) var port = 0
     private(set) var hostKeyLine = ""
     private(set) var hostFingerprint = ""
-    /// Yetkili kullanıcı anahtarı (parolasız) ve parolalı kopyası: yalnız bellekte; dosyaları silinir.
+    /// Yetkili kullanıcı anahtarları (ed25519 parolasız ve parolalı kopyası, ecdsa, rsa): yalnız bellekte; dosyaları
+    /// silinir. Parolalı kopya az KDF turuyla (`-a 4`) yazılır; test süresi kısa kalsın.
     private(set) var userKey = Data()
     private(set) var protectedKey = Data()
+    private(set) var ecdsaKey = Data()
+    private(set) var rsaKey = Data()
     let passphrase = "gg-test-parola-" + UUID().uuidString.prefix(8)
     private(set) var otherHostKeyLine = ""
     private(set) var startError: String?
@@ -308,9 +316,9 @@ final class TestSSHD: NSObject, XCTestObservation, @unchecked Sendable {
         if let startError { throw XCTSkip("Geçici sshd açılamadı: \(startError)") }
     }
 
-    private func keygen(_ name: String, passphrase: String = "") throws -> URL {
+    private func keygen(_ name: String, type: [String] = ["-t", "ed25519"], passphrase: String = "") throws -> URL {
         let url = directory.appendingPathComponent(name)
-        let result = Shell.run("/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", passphrase, "-C", "", "-f", url.path])
+        let result = Shell.run("/usr/bin/ssh-keygen", ["-q"] + type + ["-N", passphrase, "-C", "", "-f", url.path])
         guard result.status == 0 else { throw NSError(domain: "keygen", code: Int(result.status)) }
         return url
     }
@@ -321,20 +329,26 @@ final class TestSSHD: NSObject, XCTestObservation, @unchecked Sendable {
         let user = try keygen("user")
         let protected = directory.appendingPathComponent("user-protected")
         try FileManager.default.copyItem(at: user, to: protected)
-        let change = Shell.run("/usr/bin/ssh-keygen", ["-q", "-p", "-P", "", "-N", passphrase, "-f", protected.path])
+        let change = Shell.run("/usr/bin/ssh-keygen", ["-q", "-p", "-a", "4", "-P", "", "-N", passphrase, "-f", protected.path])
         guard change.status == 0 else { throw NSError(domain: "keygen", code: 2) }
         let other = try keygen("other-host")
+        let ecdsa = try keygen("user-ecdsa", type: ["-t", "ecdsa", "-b", "384"])
+        let rsa = try keygen("user-rsa", type: ["-t", "rsa", "-b", "2048"])
 
         userKey = try Data(contentsOf: user)
         protectedKey = try Data(contentsOf: protected)
+        ecdsaKey = try Data(contentsOf: ecdsa)
+        rsaKey = try Data(contentsOf: rsa)
         hostKeyLine = try Self.keyLine(hostKey.appendingPathExtension("pub"))
         otherHostKeyLine = try Self.keyLine(other.appendingPathExtension("pub"))
         hostFingerprint = String(Shell.run("/usr/bin/ssh-keygen", ["-lf", hostKey.appendingPathExtension("pub").path]).output
             .split(separator: " ")[1])
         // Özel anahtar dosyaları silinir: testler anahtarı yalnız bellekten verir.
-        try FileManager.default.copyItem(at: user.appendingPathExtension("pub"), to: directory.appendingPathComponent("authorized_keys"))
-        for url in [user, protected, other, user.appendingPathExtension("pub"), protected.appendingPathExtension("pub")] {
+        let authorized = try [user, ecdsa, rsa].map { try String(contentsOf: $0.appendingPathExtension("pub"), encoding: .utf8) }.joined()
+        try authorized.write(to: directory.appendingPathComponent("authorized_keys"), atomically: true, encoding: .utf8)
+        for url in [user, protected, other, ecdsa, rsa] {
             try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: url.appendingPathExtension("pub"))
         }
         chmod(directory.appendingPathComponent("authorized_keys").path, 0o600)
 
@@ -723,6 +737,260 @@ enum UnixSocketTools {
             let count = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
             if count <= 0 { return (String(decoding: reply, as: UTF8.self), true, Date().timeIntervalSince(start)) }
             reply.append(contentsOf: buffer[0..<count])
+        }
+    }
+}
+
+// MARK: Test anahtarları
+
+/// ssh-keygen ile çalışma anında üretilen anahtarlar. Dosyalar geçici klasörde üretilir, belleğe okunur ve silinir;
+/// depoya özel anahtar girmez.
+enum TestKeys {
+    struct Generated {
+        var privateKey: Data
+        /// `.pub` dosyasındaki tel biçimi açık anahtar.
+        var publicBlob: Data
+        var publicLine: String
+    }
+
+    /// - Parameters: `format` ssh-keygen `-m` (PEM, PKCS8), `cipher` `-Z`, `rounds` `-a`.
+    static func generate(type: String, bits: Int? = nil, passphrase: String = "", format: String? = nil,
+                         cipher: String? = nil, rounds: Int? = nil) throws -> Generated {
+        let directory = try makeShortTempDirectory("ggkey")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("k").path
+        var arguments = ["-q", "-t", type, "-N", passphrase, "-C", "", "-f", file]
+        if let bits { arguments += ["-b", String(bits)] }
+        if let format { arguments += ["-m", format] }
+        if let cipher { arguments += ["-Z", cipher] }
+        if let rounds { arguments += ["-a", String(rounds)] }
+        let result = Shell.run("/usr/bin/ssh-keygen", arguments, environment: ["PATH": "/usr/bin:/bin"])
+        guard result.status == 0 else { throw NSError(domain: "ssh-keygen", code: Int(result.status), userInfo: [NSDebugDescriptionErrorKey: result.output]) }
+        let line = try TestSSHD.keyLine(URL(fileURLWithPath: file + ".pub"))
+        let blob = Data(base64Encoded: String(line.split(separator: " ")[1]))!
+        return Generated(privateKey: try Data(contentsOf: URL(fileURLWithPath: file)), publicBlob: blob, publicLine: line)
+    }
+
+    /// PEM zırhı (64 sütun).
+    static func armor(_ der: Data, label: String, headers: [String] = []) -> Data {
+        let body = der.base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
+        var text = "-----BEGIN \(label)-----\n"
+        if !headers.isEmpty { text += headers.joined(separator: "\n") + "\n\n" }
+        text += body + "\n-----END \(label)-----\n"
+        return Data(text.utf8)
+    }
+
+    /// `-----BEGIN X-----` gövdesinin çözülmüş baytları.
+    static func dearmor(_ pem: Data) -> Data {
+        let lines = String(decoding: pem, as: UTF8.self).split(separator: "\n").filter { !$0.hasPrefix("-----") }
+        return Data(base64Encoded: lines.joined())!
+    }
+
+    /// Tel biçiminde `openssh-key-v1` kabuğu (şifresiz), testin istediği tür ve alanlarla.
+    static func openSSHContainer(cipher: String = "none", kdf: String = "none", kdfOptions: Data = Data(), keyCount: UInt32 = 1,
+                                 publicBlob: Data, privateSection: Data) -> Data {
+        var data = Data("openssh-key-v1\u{0}".utf8)
+        func u32(_ value: UInt32) { data.append(contentsOf: withUnsafeBytes(of: value.bigEndian, Array.init)) }
+        func string(_ value: Data) { u32(UInt32(value.count)); data.append(value) }
+        string(Data(cipher.utf8))
+        string(Data(kdf.utf8))
+        string(kdfOptions)
+        u32(keyCount)
+        string(publicBlob)
+        string(privateSection)
+        return data
+    }
+
+    static func wireString(_ value: Data) -> Data {
+        withUnsafeBytes(of: UInt32(value.count).bigEndian, { Data($0) }) + value
+    }
+
+    static func wireString(_ text: String) -> Data { wireString(Data(text.utf8)) }
+
+    /// Şifresiz OpenSSH ed25519 dosyasındaki 32 baytlık gizli tohum (sızıntı taraması için). Özel bölümde
+    /// `string(açık 32)` ardından `string(tohum 32 + açık 32)` gelir.
+    static func ed25519Seed(_ privateKey: Data) -> Data? {
+        let bytes = [UInt8](dearmor(privateKey))
+        guard bytes.count > 4 + 64 + 32 else { return nil }
+        for index in 32..<(bytes.count - 68) where bytes[index..<(index + 4)].elementsEqual([0, 0, 0, 0x40]) {
+            if bytes[(index - 32)..<index].elementsEqual(bytes[(index + 36)..<(index + 68)]) {
+                return Data(bytes[(index + 4)..<(index + 36)])
+            }
+        }
+        return nil
+    }
+
+    /// ssh-add -l / ssh-keygen -l biçiminde parmak izi.
+    static func fingerprint(_ publicBlob: Data) -> String {
+        "SHA256:" + Data(SHA256.hash(data: publicBlob)).base64EncodedString().replacingOccurrences(of: "=", with: "")
+    }
+}
+
+/// Kancalardan (Sendable kapanış) değer taşımak için.
+final class LockedBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Value
+
+    init(_ value: Value) { stored = value }
+
+    var value: Value { lock.withLock { stored } }
+
+    func update(_ change: (inout Value) -> Void) { lock.withLock { change(&stored) } }
+}
+
+/// Ajan soketinin yerine konan sahte dinleyici (aynı kullanıcıdan saldırgan benzetimi). Gelen her baytı kaydeder;
+/// kimlik isteğine verilen açık anahtarla yanıt verir (ssh imza istesin diye), diğer her şeye FAILURE.
+final class FakeAgentListener: @unchecked Sendable {
+    private let fd: Int32
+    private let publicBlob: Data
+    private let lock = NSLock()
+    private var bytes: [UInt8] = []
+    private var types: [UInt8] = []
+    private var stopped = false
+    private let finished = DispatchSemaphore(value: 0)
+
+    init(path: String, publicBlob: Data) {
+        self.publicBlob = publicBlob
+        unlink(path)
+        fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        var address = UnixSocketTools.address(path)
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        precondition(bound == 0, "bind: \(errno)")
+        listen(fd, 8)
+        Thread.detachNewThread { [self] in
+            acceptLoop()
+            finished.signal()
+        }
+    }
+
+    var receivedBytes: [UInt8] { lock.withLock { bytes } }
+    var messageTypes: [UInt8] { lock.withLock { types } }
+
+    func stop() {
+        guard lock.withLock({ () -> Bool in
+            defer { stopped = true }
+            return !stopped
+        }) else { return }
+        finished.wait()
+        close(fd)
+    }
+
+    private func acceptLoop() {
+        while !lock.withLock({ stopped }) {
+            var poller = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            guard poll(&poller, 1, 50) == 1 else { continue }
+            let client = accept(fd, nil, nil)
+            guard client >= 0 else { continue }
+            var timeout = timeval(tv_sec: 5, tv_usec: 0)
+            setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            var one: Int32 = 1
+            setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            serve(client)
+            close(client)
+        }
+    }
+
+    private func readExactly(_ client: Int32, _ count: Int) -> [UInt8]? {
+        var buffer = [UInt8](repeating: 0, count: count)
+        var offset = 0
+        while offset < count {
+            let got = buffer.withUnsafeMutableBytes { read(client, $0.baseAddress! + offset, count - offset) }
+            guard got > 0 else { return nil }
+            offset += got
+        }
+        lock.withLock { bytes += buffer }
+        return buffer
+    }
+
+    private func serve(_ client: Int32) {
+        while let header = readExactly(client, 4) {
+            let length = Int(header[0]) << 24 | Int(header[1]) << 16 | Int(header[2]) << 8 | Int(header[3])
+            guard length > 0, length <= 256 * 1024, let message = readExactly(client, length) else { return }
+            lock.withLock { types.append(message[0]) }
+            var reply: [UInt8] = [SSHKeyAgent.failure]
+            if message[0] == SSHKeyAgent.requestIdentities {
+                reply = [SSHKeyAgent.identitiesAnswer, 0, 0, 0, 1] + Array(TestKeys.wireString(publicBlob)) + [0, 0, 0, 0]
+            }
+            let frame = withUnsafeBytes(of: UInt32(reply.count).bigEndian, Array.init) + reply
+            guard frame.withUnsafeBytes({ write(client, $0.baseAddress, $0.count) }) == frame.count else { return }
+        }
+    }
+}
+
+/// Ajan imzasını açık anahtarla (CryptoKit / SecKey) doğrular; imzalayan koddan bağımsız.
+enum SignatureCheck {
+    private static func strings(_ data: Data) -> [Data] {
+        var result: [Data] = []
+        var offset = 0
+        let bytes = [UInt8](data)
+        while offset + 4 <= bytes.count {
+            let length = Int(bytes[offset]) << 24 | Int(bytes[offset + 1]) << 16 | Int(bytes[offset + 2]) << 8 | Int(bytes[offset + 3])
+            offset += 4
+            guard length <= bytes.count - offset else { return [] }
+            result.append(Data(bytes[offset..<(offset + length)]))
+            offset += length
+        }
+        return result
+    }
+
+    private static func padded(_ value: Data, to size: Int) -> Data {
+        let trimmed = value.drop { $0 == 0 }
+        return Data(repeating: 0, count: max(0, size - trimmed.count)) + trimmed
+    }
+
+    /// İmza adı (ör. "rsa-sha2-256") ve geçerliliği.
+    static func verify(signature: [UInt8], publicBlob: Data, data: Data) -> (algorithm: String, valid: Bool) {
+        let parts = strings(Data(signature))
+        let key = strings(publicBlob)
+        guard parts.count == 2, let keyType = key.first.map({ String(decoding: $0, as: UTF8.self) }) else { return ("", false) }
+        let algorithm = String(decoding: parts[0], as: UTF8.self)
+        let raw = parts[1]
+        switch keyType {
+        case "ssh-ed25519":
+            guard algorithm == keyType, let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation: key[1]) else { return (algorithm, false) }
+            return (algorithm, publicKey.isValidSignature(raw, for: data))
+        case "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521":
+            let pair = strings(raw)
+            guard algorithm == keyType, pair.count == 2 else { return (algorithm, false) }
+            switch keyType {
+            case "ecdsa-sha2-nistp256":
+                guard let publicKey = try? P256.Signing.PublicKey(x963Representation: key[2]),
+                      let signature = try? P256.Signing.ECDSASignature(rawRepresentation: padded(pair[0], to: 32) + padded(pair[1], to: 32)) else { return (algorithm, false) }
+                return (algorithm, publicKey.isValidSignature(signature, for: data))
+            case "ecdsa-sha2-nistp384":
+                guard let publicKey = try? P384.Signing.PublicKey(x963Representation: key[2]),
+                      let signature = try? P384.Signing.ECDSASignature(rawRepresentation: padded(pair[0], to: 48) + padded(pair[1], to: 48)) else { return (algorithm, false) }
+                return (algorithm, publicKey.isValidSignature(signature, for: data))
+            default:
+                guard let publicKey = try? P521.Signing.PublicKey(x963Representation: key[2]),
+                      let signature = try? P521.Signing.ECDSASignature(rawRepresentation: padded(pair[0], to: 66) + padded(pair[1], to: 66)) else { return (algorithm, false) }
+                return (algorithm, publicKey.isValidSignature(signature, for: data))
+            }
+        case "ssh-rsa":
+            // RSAPublicKey ::= SEQUENCE { n, e }
+            func integer(_ value: Data) -> Data {
+                var content = Data(value.drop { $0 == 0 })
+                if let first = content.first, first & 0x80 != 0 { content.insert(0, at: 0) }
+                return Data([0x02]) + length(content.count) + content
+            }
+            func length(_ count: Int) -> Data {
+                count < 0x80 ? Data([UInt8(count)]) : (count <= 0xff ? Data([0x81, UInt8(count)]) : Data([0x82, UInt8(count >> 8), UInt8(count & 0xff)]))
+            }
+            let body = integer(key[2]) + integer(key[1])
+            let der = Data([0x30]) + length(body.count) + body
+            let attributes = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeyClass: kSecAttrKeyClassPublic] as CFDictionary
+            guard let publicKey = SecKeyCreateWithData(der as CFData, attributes, nil) else { return (algorithm, false) }
+            let secAlgorithm: SecKeyAlgorithm
+            switch algorithm {
+            case "rsa-sha2-256": secAlgorithm = .rsaSignatureMessagePKCS1v15SHA256
+            case "rsa-sha2-512": secAlgorithm = .rsaSignatureMessagePKCS1v15SHA512
+            default: return (algorithm, false)
+            }
+            return (algorithm, SecKeyVerifySignature(publicKey, secAlgorithm, data as CFData, raw as CFData, nil))
+        default:
+            return (algorithm, false)
         }
     }
 }

@@ -116,7 +116,7 @@ final class GGSSHBinaryTests: XCTestCase {
 
     func testClosedMessagesAreSpecificAndNeverEchoBadNames() {
         let codes = ["erisim", "sifre", "anahtar", "onay", "ulasilamadi", "zaman", "reddedildi", "cakisma", "gecersiz", "sir",
-                     "aktarim", "baglanti"]
+                     "aktarim", "bicim", "baglanti"]
         var messages: Set<String> = []
         for code in codes {
             let result = runGGSSH(["kapali", "sunucu1", code], environment: environment())
@@ -130,6 +130,10 @@ final class GGSSHBinaryTests: XCTestCase {
         let unknown = runGGSSH(["kapali", "sunucu1", "bilinmeyen"], environment: environment())
         let fallback = runGGSSH(["kapali", "sunucu1", "baglanti"], environment: environment())
         XCTAssertEqual(unknown.stderr, fallback.stderr)
+        XCTAssertTrue(fallback.stderr.contains("ControlPath") && fallback.stderr.contains("Ansible"),
+                      "kendi ControlPath'ini veren araç için ipucu: \(fallback.stderr)")
+        let unusable = runGGSSH(["kapali", "sunucu1", "bicim"], environment: environment())
+        XCTAssertTrue(unusable.stderr.contains("anahtarı yeniden seçin"), unusable.stderr)
         let hostile = runGGSSH(["kapali", "$(id)\u{1b}[2J", "erisim"], environment: environment())
         XCTAssertEqual(hostile.status, 1)
         XCTAssertTrue(hostile.stderr.contains("bu sunucu"))
@@ -209,5 +213,55 @@ final class GGSSHBinaryTests: XCTestCase {
         FileManager.default.createFile(atPath: socketPath, contents: Data())
         XCTAssertThrowsError(try GGSocketServer(path: socketPath, handlers: GGSocketHandlers(
             prepare: { _, _ in true }, askpass: { _, _, _ in nil })).start())
+    }
+
+    /// Aynı anda başlayan araçlar (ör. 40 paralel git/rsync) ana bağlantı açılırken hep birlikte bekler: okuma yuvası
+    /// istek ayrıştırılınca bırakılır, hiçbiri reddedilip yedek girişe düşmez.
+    func testFortyConcurrentSlowPreparesAllGetYes() throws {
+        let prepared = Counter()
+        let server = try startServer(prepared: prepared, asked: Counter())
+        defer { server.stop() }
+        let results = LockedBox<[GGSSHRun]>([])
+        let group = DispatchGroup()
+        let start = Date()
+        for _ in 0..<40 {
+            group.enter()
+            Thread.detachNewThread { [environment = environment()] in
+                let run = runGGSSH(["hazirla", "yavas"], environment: environment, timeout: 15)
+                results.update { $0.append(run) }
+                group.leave()
+            }
+        }
+        XCTAssertEqual(group.wait(timeout: .now() + 20), .success)
+        let all = results.value
+        XCTAssertEqual(all.count, 40)
+        XCTAssertEqual(all.filter { $0.status == 0 }.count, 40, all.map { "\($0.status) \($0.stderr)" }.joined(separator: "\n"))
+        XCTAssertEqual(prepared.all.count, 40)
+        XCTAssertEqual(server.rejectedCount, 0)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 10, "bekleyenler sırayla değil birlikte biter")
+    }
+
+    /// Bekleyen istek sayısı ayrı ve sınırlı: sınırın üstündekiler hemen kapatılır, bekleyenler bitince yer açılır.
+    func testPendingRequestsAreBoundedSeparately() throws {
+        let prepared = Counter()
+        let server = try startServer(limits: GGSocketServer.Limits(maxConnections: 32, maxPending: 2), prepared: prepared, asked: Counter())
+        defer { server.stop() }
+        let replies = LockedBox<[String]>([])
+        let group = DispatchGroup()
+        for _ in 0..<6 {
+            group.enter()
+            Thread.detachNewThread { [socketPath] in
+                let result = UnixSocketTools.exchange(socketPath, send: Array("hazirla yavas\n".utf8), timeout: 3)
+                replies.update { $0.append(result.reply) }
+                group.leave()
+            }
+        }
+        XCTAssertEqual(group.wait(timeout: .now() + 5), .success)
+        let all = replies.value.sorted()
+        XCTAssertEqual(all.filter { $0 == "bekle\nevet\n" }.count, 2, "\(all)")
+        XCTAssertEqual(all.filter(\.isEmpty).count, 4, "\(all)")
+        XCTAssertEqual(server.rejectedCount, 4)
+        let after = UnixSocketTools.exchange(socketPath, send: Array("hazirla sunucu1\n".utf8), timeout: 2)
+        XCTAssertEqual(after.reply, "evet\n", "bekleyenler bitince yer açılır")
     }
 }

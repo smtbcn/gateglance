@@ -5,7 +5,8 @@ import XCTest
 @testable import GateGlanceSSH
 
 /// Askpass denetimleri. Gerçek şifre girişi denenmedi: kullanıcı yetkili sshd Mac şifresini doğrulayamaz. Şifre yolu,
-/// gerçek ssh gibi askpass'i kendi çocuğu olarak çağıran sahte bir ssh (zsh) ile, parola yolu gerçek ssh-add ile sınanır.
+/// gerçek ssh gibi askpass'i kendi çocuğu olarak çağıran sahte bir ssh (zsh) ile sınanır. Anahtar parolası askpass'a
+/// hiç gitmez (anahtar uygulamada açılır); o yol SSHEndToEndTests'te.
 final class AskpassTests: XCTestCase {
     private var context: SSHTestContext!
     private var fakeDirectory: URL!
@@ -163,7 +164,7 @@ final class AskpassTests: XCTestCase {
         XCTAssertEqual(FakeSSH.calls(in: fakeDirectory), 2, "şifre hiç verilmedi: engel yok, kilitlenme riski yok")
     }
 
-    // MARK: Farklı özetli gg-ssh (gerçek ssh-add ile)
+    // MARK: Farklı özetli gg-ssh
 
     func testImpostorBinaryWithDifferentCDHashGetsNothing() async throws {
         let directory = try makeShortTempDirectory("ggimp")
@@ -174,18 +175,21 @@ final class AskpassTests: XCTestCase {
         XCTAssertEqual(sign.status, 0, sign.output)
         XCTAssertNotEqual(GGSSHCodeIdentity.cdhash(ofFileAt: impostor), GGSSHCodeIdentity.cdhash(ofFileAt: TestBinaries.ggSSH))
 
-        let sshd = TestSSHD.shared
-        // Askpass olarak sahte ikili, beklenen özet gerçek gg-ssh'inki.
-        context = try SSHTestContext(ggSSHPath: impostor)
-        let server = context.service.add(context.passwordlessServer(), privateKey: sshd.protectedKey, passphrase: sshd.passphrase)
-        try context.writeClientConfig()
+        // Askpass olarak sahte ikili, beklenen özet gerçek gg-ssh'inki. Sahte ssh askpass'i kendi çocuğu olarak çağırır.
+        fakeDirectory = try makeShortTempDirectory("ggfake")
+        let fake = try FakeSSH.install(in: fakeDirectory, expectedPassword: password)
+        addTeardownBlock { [fakeDirectory] in try? FileManager.default.removeItem(at: fakeDirectory!) }
+        context = try SSHTestContext(ggSSHPath: impostor, sshPath: fake, openTimeout: 8)
+        let server = context.service.add(context.passwordlessServer(), password: password)
         try await context.manager.start()
-        let result = context.ssh(["sunucu1", "true"], timeout: 10)
-        XCTAssertEqual(result.status, 255)
-        XCTAssertTrue(result.output.contains("aktarılamadı"), result.output)
+        XCTAssertEqual(runGGSSH(["hazirla", "sunucu1"], environment: ggEnvironment).status, 0)
         let answers = await context.manager.askpassAnswers
-        XCTAssertEqual(answers, 0, "parola sahte ikiliye verilmedi")
+        XCTAssertEqual(answers, 0, "şifre sahte ikiliye verilmedi")
         let state = await context.manager.currentState(for: server.id)
-        guard case .failed(.other) = state else { return XCTFail("beklenmeyen durum: \(state)") }
+        guard case .failed(.other(let message)) = state else { return XCTFail("beklenmeyen durum: \(state)") }
+        XCTAssertTrue(message.contains("aktarılamadı"), message)
+        let run = try String(contentsOfFile: context.configuration.layout.runFile(alias: "sunucu1"), encoding: .utf8)
+        XCTAssertTrue(run.contains("kapali sunucu1 aktarim"))
+        XCTAssertEqual(LeakScan.filesContaining(password, under: fakeDirectory), 0)
     }
 }

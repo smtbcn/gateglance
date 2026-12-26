@@ -101,7 +101,7 @@ Sorunsuz birkaç gün geçtiyse bugün kullandığınız VPN betiğini ve onun A
 
 ### 2.1 Sunucuyu ekle
 
-Panelde "Sunucular" başlığındaki + düğmesine basın: kısa ad, adres, port, kullanıcı adı, kip, şifre ya da özel anahtar.
+Panelde "Sunucular" başlığındaki + düğmesine basın: kısa ad, adres, port, kullanıcı adı, kip, şifre ya da özel anahtar. Özel anahtar ed25519, ecdsa ya da rsa olmalı (OpenSSH biçimi, parolalı ya da parolasız). Uygulama şifreli eski PEM anahtarını kabul etmez; `ssh-keygen -p -f <dosya>` ile OpenSSH biçimine çevirip yeniden seçin.
 
 - **Şifreli:** terminal her girişte şifreyi sorar.
 - **Şifresiz:** `ssh ad` sormadan girer. Bu Mac'te sizin hesabınızla çalışan her program (yapay zekâ aracıları dahil) aynı yoldan girebilir ve o sunucu kullanıcısının bütün yetkisine sahip olur. GateGlance komutları süzmez. Yalnız okuma istiyorsanız sunucuda yazma yetkisi olmayan ayrı bir kullanıcı açıp burada onu girin.
@@ -116,7 +116,7 @@ Geri dönüş: sunucuya tıklayın, "Sil…".
 cp -p ~/.ssh/config ~/.ssh/config.elle-yedek     # dosya varsa
 ```
 
-Ayarlar > "Terminal bağlantısı" > "Kur…". Uygulama dosyanın başına birkaç satır ekler; geri kalanına dokunmaz. OpenSSH 9.9 ya da üstü gerekir (`ssh -V`).
+Ayarlar > "Terminal bağlantısı" > "Kur…". Uygulama dosyanın başına birkaç satır ekler; geri kalanına dokunmaz. OpenSSH 9.9 ya da üstü gerekir (`ssh -V`); sürüm eskiyse uygulama dosyaya dokunmaz ve nedenini yazar.
 
 Geri dönüş: aynı yerde "Kaldır…". Uygulama silinmişse `~/.ssh/config` dosyasının başındaki GateGlance bloğunu (başlangıç ve bitiş satırları dahil) elle silin ya da yedeği geri koyun:
 

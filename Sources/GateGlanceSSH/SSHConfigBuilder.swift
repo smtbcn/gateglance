@@ -59,6 +59,8 @@ public enum SSHClosedReason: String, CaseIterable, Sendable {
     case invalidRecord = "gecersiz"
     case secretMissing = "sir"
     case askpassUnavailable = "aktarim"
+    /// Kayıtlı özel anahtar uygulamada açılamadı (desteklenmeyen biçim ya da bozuk dosya).
+    case keyUnusable = "bicim"
     case notOpen = "baglanti"
 
     init(_ failure: SSHSessionFailure) {

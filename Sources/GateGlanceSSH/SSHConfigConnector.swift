@@ -3,8 +3,12 @@ import Foundation
 import GateGlanceCore
 
 public enum SSHConnectorError: Error, Equatable, Sendable {
-    /// Blok elle değiştirilmiş, eksik, birden fazla ya da dosyanın başında değil: dosyaya dokunulmadı.
+    /// Blok elle değiştirilmiş, eksik ya da birden fazla: dosyaya dokunulmadı.
     case damaged
+    /// Blok sağlam ama dosyanın başında değil: kurma dokunmaz, kaldırma siler.
+    case notAtStart
+    /// Bu Mac'teki ssh bağlayıcıyı desteklemiyor (OpenSSH 9.9'dan eski ya da sürüm okunamadı); neden Türkçe.
+    case unsupportedSSH(String)
     case unreadable
     /// Uygulama ya da klasör yolu ssh_config'e güvenle yazılamıyor.
     case invalidPath
@@ -15,6 +19,8 @@ public enum SSHConnectorError: Error, Equatable, Sendable {
     public var message: String {
         switch self {
         case .damaged: return "~/.ssh/config içindeki GateGlance bloğu elle değiştirilmiş; dosyaya dokunulmadı."
+        case .notAtStart: return "~/.ssh/config içindeki GateGlance bloğu dosyanın başında değil; Kaldır ile silip yeniden kurun."
+        case .unsupportedSSH(let reason): return reason
         case .unreadable: return "~/.ssh/config okunamadı."
         case .invalidPath: return "Uygulama yolu ssh ayarına yazılamayacak karakterler içeriyor."
         case .validationFailed: return "Değişiklik sonrası ssh ayarı geçersiz olurdu; dosya değiştirilmedi."
@@ -24,6 +30,11 @@ public enum SSHConnectorError: Error, Equatable, Sendable {
 }
 
 /// `~/.ssh/config` başına GateGlance bloğunu ekler ve kaldırır.
+///
+/// `Include` içindeki `%n` OpenSSH 9.9'dan önce açılmaz: eski ssh'ta blok sessizce hiçbir şey yapmaz, Kapalı ve Şifreli
+/// kipler devre dışı kalırdı. Bu yüzden kurma ve durum `ssh -V` okur; 9.9'dan eski ya da okunamazsa kurulmaz ve
+/// "Kurulu" denmez. Kurmadan önce `ssh -G` ile deneme adı ve deneme dosyası üzerinden Include'un gerçekten okunduğu da
+/// sınanır.
 ///
 /// Kurma: önce zaman damgalı 0600 yedek, sonra atomik yazma; izin korunur, simge bağıysa hedef dosya güncellenir,
 /// dosya yoksa oluşturulur. Sonuç yazılmadan önce `ssh -G -F` ile denetlenir. Kaldırma yalnız kendi bloğunu siler;
@@ -43,6 +54,46 @@ public struct SSHConfigConnector: Sendable {
 
     /// `ssh -G` denetiminde kullanılan, hiçbir kayda uymayan ad.
     static let probeHost = "gateglance-dogrulama.invalid"
+    /// `Include "<klasör>/%n.conf"` için gereken en düşük OpenSSH sürümü.
+    public static let minimumSSHVersion = (major: 9, minor: 9)
+
+    // MARK: ssh sürümü
+
+    /// "OpenSSH_9.9p1, LibreSSL 3.3.6" → (9, 9). Tanınmazsa nil.
+    static func parseVersion(_ text: String) -> (major: Int, minor: Int)? {
+        guard let range = text.range(of: "OpenSSH_") else { return nil }
+        let rest = text[range.upperBound...]
+        let major = rest.prefix { $0.isASCII && $0.isNumber }
+        guard !major.isEmpty, major.count <= 4, rest.dropFirst(major.count).first == "." else { return nil }
+        let minor = rest.dropFirst(major.count + 1).prefix { $0.isASCII && $0.isNumber }
+        guard !minor.isEmpty, minor.count <= 4, let majorValue = Int(major), let minorValue = Int(minor) else { return nil }
+        return (majorValue, minorValue)
+    }
+
+    /// ssh bağlayıcıyı destekliyorsa nil; değilse Türkçe neden.
+    func sshSupportProblem() -> String? {
+        guard let text = readSSHVersion(), let version = Self.parseVersion(text) else {
+            return "\(sshPath) sürümü okunamadı; terminal bağlantısı kurulmadı. OpenSSH 9.9 ya da sonrası gerekir."
+        }
+        let minimum = Self.minimumSSHVersion
+        if version.major > minimum.major || (version.major == minimum.major && version.minor >= minimum.minor) { return nil }
+        return "Bu Mac'teki ssh OpenSSH \(version.major).\(version.minor); terminal bağlantısı OpenSSH 9.9 ya da sonrasını gerektirir "
+            + "(eski sürüm ayar dosyasını okumaz, kayıtlı adlar korumasız kalırdı). macOS'u güncelleyin."
+    }
+
+    /// `ssh -V` çıktısı (stderr). 5 sn içinde bitmezse, başlatılamazsa ya da 0 dışında kodla çıkarsa nil.
+    private func readSSHVersion() -> String? {
+        let environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C"]
+        guard let (process, _) = try? ChildProcess.spawn(path: sshPath, arguments: ["-V"], environment: environment) else { return nil }
+        let deadline = Date().addingTimeInterval(5)
+        while !process.hasExited, Date() < deadline { usleep(2_000) }
+        guard process.hasExited else {
+            process.signal(SIGKILL)
+            return nil
+        }
+        guard process.exitCode == 0 else { return nil }
+        return process.outputSnapshot(waitingUpTo: 1)
+    }
 
     public func expectedBlock() throws -> String {
         do {
@@ -55,6 +106,7 @@ public struct SSHConfigConnector: Sendable {
     // MARK: Durum
 
     public func status() -> SSHConnectorStatus {
+        if let problem = sshSupportProblem() { return .unsupported(problem) }
         guard let target = resolveTarget() else { return .unreadable }
         guard target.exists else { return .notInstalled }
         guard let content = try? PrivateFiles.readFile(target.path, maxBytes: 4 << 20) else { return .unreadable }
@@ -64,8 +116,10 @@ public struct SSHConfigConnector: Sendable {
         case .damaged:
             return .damaged
         case .valid(let range):
-            guard let expected = try? expectedBlock(), range.lowerBound == 0,
-                  content.subdata(in: range) == Data(expected.utf8) else { return .damaged }
+            guard range.lowerBound == 0 else { return .notAtStart }
+            guard let expected = try? expectedBlock(), Self.sameLines(content.subdata(in: range), Data(expected.utf8)) else {
+                return .damaged
+            }
             return .installed
         }
     }
@@ -77,6 +131,7 @@ public struct SSHConfigConnector: Sendable {
     @discardableResult
     public func install() throws -> String? {
         let block = Data(try expectedBlock().utf8)
+        if let problem = sshSupportProblem() { throw SSHConnectorError.unsupportedSSH(problem) }
         guard let target = resolveTarget() else { throw SSHConnectorError.unreadable }
         var content = Data()
         var mode: mode_t = 0o600
@@ -91,9 +146,11 @@ public struct SSHConfigConnector: Sendable {
         case .none:
             updated = block + content
         case .valid(let range) where range.lowerBound == 0:
-            if content.subdata(in: range) == block { return nil }
+            if Self.sameLines(content.subdata(in: range), block) { return nil }
             updated = block + content.subdata(in: range.upperBound..<content.count)
-        case .valid, .damaged:
+        case .valid:
+            throw SSHConnectorError.notAtStart
+        case .damaged:
             throw SSHConnectorError.damaged
         }
         try validate(updated, near: target.path)
@@ -183,7 +240,11 @@ public struct SSHConfigConnector: Sendable {
             start = index + 1
         }
         if start < bytes.count { lines.append((start, bytes.count)) }
-        func text(_ line: (start: Int, end: Int)) -> String { String(decoding: bytes[line.start..<line.end], as: UTF8.self) }
+        // CRLF'li dosya: satır sonundaki tek \r karşılaştırmada atılır; aralık \r\n'yi de kapsar.
+        func text(_ line: (start: Int, end: Int)) -> String {
+            let end = line.end > line.start && bytes[line.end - 1] == 0x0D ? line.end - 1 : line.end
+            return String(decoding: bytes[line.start..<end], as: UTF8.self)
+        }
 
         let markerLines = lines.indices.filter { text(lines[$0]).contains(">>> GateGlance") || text(lines[$0]).contains("<<< GateGlance") }
         if markerLines.isEmpty { return .none }
@@ -201,8 +262,28 @@ public struct SSHConfigConnector: Sendable {
         return .valid(lines[begin].start..<upper)
     }
 
-    /// Sonucu hedefin yanında geçici bir dosyaya yazar ve `ssh -G -F` ile ayrıştırır. Başarısızsa yazılmaz.
+    /// Satır sonları (\n ya da \r\n) dışında aynı mı.
+    static func sameLines(_ left: Data, _ right: Data) -> Bool {
+        func normalized(_ data: Data) -> [UInt8] {
+            var result: [UInt8] = []
+            result.reserveCapacity(data.count)
+            let bytes = [UInt8](data)
+            for (index, byte) in bytes.enumerated() where !(byte == 0x0D && index + 1 < bytes.count && bytes[index + 1] == 0x0A) {
+                result.append(byte)
+            }
+            return result
+        }
+        return normalized(left) == normalized(right)
+    }
+
+    /// Sonucu hedefin yanında geçici bir dosyaya yazar ve `ssh -G -F` ile ayrıştırır; ayrıca aynı biçimdeki blokla
+    /// deneme adının deneme dosyasını gerçekten okuduğunu işaret değerle sınar. Başarısızsa yazılmaz.
     func validate(_ data: Data, near path: String) throws {
+        try validateParse(data, near: path)
+        try validateInclude()
+    }
+
+    private func validateParse(_ data: Data, near path: String) throws {
         let directory = (path as NSString).deletingLastPathComponent
         let checkDirectory = PrivateFiles.exists(directory) ? directory : NSTemporaryDirectory()
         let temp = (checkDirectory as NSString).appendingPathComponent(".gateglance-denetim-" + PrivateFiles.randomToken(6))
@@ -212,17 +293,51 @@ public struct SSHConfigConnector: Sendable {
             throw SSHConnectorError.io("denetim dosyası yazılamadı")
         }
         defer { unlink(temp) }
+        guard runConfigCheck(["-G", "-F", temp, Self.probeHost]) != nil else { throw SSHConnectorError.validationFailed }
+    }
+
+    /// Deneme klasörüne `<deneme adı>.conf` (işaret `HostName`) yazılır; üretimdekiyle aynı biçimde, `gg-ssh` yerine
+    /// `/usr/bin/true` çağıran blokla `ssh -G <deneme adı>` çalıştırılır. Çıktıda işaret yoksa Include okunmuyordur.
+    private func validateInclude() throws {
+        var template = Array((NSTemporaryDirectory() as NSString).appendingPathComponent("gg-dogrulama.XXXXXX").utf8CString)
+        guard let created = mkdtemp(&template) else { throw SSHConnectorError.io("denetim klasörü açılamadı") }
+        let directory = String(cString: created)
+        let token = PrivateFiles.randomToken(6)
+        let name = "gg-dogrulama-" + token
+        let marker = "gg-isaret-" + token + ".invalid"
+        let probe = directory + "/" + name + ".conf"
+        let config = directory + "/config"
+        defer {
+            unlink(probe)
+            unlink(config)
+            rmdir(directory)
+        }
+        let block: String
+        do {
+            block = try SSHConfigBuilder.connectorBlock(ggSSHPath: "/usr/bin/true", runDirectory: directory)
+            try PrivateFiles.writeAtomically(Data("HostName \(marker)\n".utf8), to: probe)
+            try PrivateFiles.writeAtomically(Data(block.utf8), to: config)
+        } catch {
+            throw SSHConnectorError.validationFailed
+        }
+        guard let output = runConfigCheck(["-G", "-F", config, name]),
+              output.split(separator: "\n").contains(where: { $0 == "hostname " + marker }) else {
+            throw SSHConnectorError.validationFailed
+        }
+    }
+
+    /// `ssh <argümanlar>` (yalnız ayrıştırma; bağlanmaz). Çıkış 0 ise birleşik çıktı, değilse nil.
+    private func runConfigCheck(_ arguments: [String]) -> String? {
         let environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C", "SHELL": "/bin/sh"]
-        guard let (process, _) = try? ChildProcess.spawn(
-            path: sshPath, arguments: ["-G", "-F", temp, Self.probeHost], environment: environment, captureOutput: false
-        ) else { throw SSHConnectorError.validationFailed }
+        guard let (process, _) = try? ChildProcess.spawn(path: sshPath, arguments: arguments, environment: environment) else { return nil }
         let deadline = Date().addingTimeInterval(10)
         while !process.hasExited, Date() < deadline { usleep(5_000) }
         guard process.hasExited else {
             process.signal(SIGKILL)
-            throw SSHConnectorError.validationFailed
+            return nil
         }
-        guard process.exitCode == 0 else { throw SSHConnectorError.validationFailed }
+        guard process.exitCode == 0 else { return nil }
+        return process.outputSnapshot(waitingUpTo: 1)
     }
 
     private func writeBackup(_ data: Data, of path: String) throws -> String {

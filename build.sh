@@ -9,7 +9,8 @@ cd "$(dirname "$0")"
 APP_NAME="GateGlance"
 BUNDLE_ID="com.smtbcn.gateglance"
 VERSION="0.1.0"
-# Artan derleme numarası (CFBundleVersion). Yardımcı, kayıtlı numaradan düşük istemciyi reddeder; her sürümde artırılır.
+# Artan derleme numarası (CFBundleVersion); her sürümde artırılır. Yardımcı bağlanan uygulamayı imza özetine (cdhash)
+# sabitler; numara yalnız yeni sürüm kaydedilirken eskiye dönüşü engellemek için karşılaştırılır.
 BUILD=3
 HELPER_NAME="gateglance-helper"
 HELPER_ID="com.smtbcn.gateglance.helper"
