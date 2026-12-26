@@ -17,8 +17,8 @@ Gerçek bağlantıyı kuracak yetkili yardımcı sonraki aşamalarda gelecek.
 
 - Menü çubuğu simgesi: kapalı, açılıyor, açık, kapanıyor, koptu, hata ve dışarıdan açık durumlarını
   hem renkle hem şekille ayırır. Hareketi Azalt açıksa simge yanıp sönmez.
-- Sol tık varsayılan profili açar ya da kapatır; sağ tık (ya da Ctrl+tık) paneli açar.
-  VoiceOver ve klavye ile etkinleştirme doğrudan paneli açar.
+- Simgeye sol ya da sağ tık (Ctrl+tık, klavye ve VoiceOver dahil) paneli açar ya da kapatır.
+  VPN panelde profilin anahtarıyla açılıp kapanır.
 - Panel: profil listesi, durum, hata ve uyarı kutusu. Adres ve kullanıcı adı panelde gösterilmez.
 - Yanlış şifrede ve sertifika değişiminde kendiliğinden yeniden denemez. Sertifika değişince eski ve
   yeni parmak izi yan yana gösterilir; yeni sertifikaya yalnız onayınızla güvenilir.

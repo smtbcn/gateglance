@@ -52,8 +52,6 @@ final class VPNModel: ObservableObject {
 
     // MARK: Türetilmiş
 
-    var defaultEntry: ProfileEntry? { entries.first { $0.profile.isDefault } ?? entries.first }
-
     func entry(_ id: UUID?) -> ProfileEntry? {
         guard let id else { return nil }
         return entries.first { $0.id == id }
@@ -68,7 +66,9 @@ final class VPNModel: ObservableObject {
     /// Menü çubuğu simgesinin erişilebilirlik etiketi ve araç ipucu.
     var summary: String {
         if status.state == .external { return "GateGlance: başka bir VPN açık" }
-        guard let name = (entry(status.profileID) ?? defaultEntry)?.profile.name else { return "GateGlance: profil yok" }
+        if entries.isEmpty { return "GateGlance: profil yok" }
+        // Etkin profil yoksa tek profilin adı kullanılır; birden çoksa ad verilmez.
+        let name = (entry(status.profileID) ?? (entries.count == 1 ? entries.first : nil))?.profile.name ?? "VPN"
         let word: String
         switch status.state {
         case .off: word = "kapalı"
@@ -80,23 +80,6 @@ final class VPNModel: ObservableObject {
         case .external: word = "açık"
         }
         return "GateGlance: \(name) \(word)"
-    }
-
-    // MARK: Menü çubuğu tıklaması
-
-    func performClick() -> ClickAction {
-        let action = ClickAction.decide(
-            state: status.state, hasProfile: defaultEntry != nil, defaultHasPassword: defaultEntry?.hasPassword ?? false
-        )
-        switch action {
-        case .connect:
-            if let entry = defaultEntry { connect(entry.id) }
-        case .disconnect:
-            disconnect()
-        case .showPanel, .newProfile, .nothing:
-            break
-        }
-        return action
     }
 
     // MARK: Eylemler
@@ -176,13 +159,6 @@ final class VPNModel: ObservableObject {
         }
     }
 
-    func setDefault(_ id: UUID) {
-        Task {
-            try? await service.setDefault(id: id)
-            await reload()
-        }
-    }
-
     func save(_ profile: VPNProfile, password: Secret?) async throws {
         try await service.save(profile, newPassword: password)
         await reload()
@@ -202,7 +178,7 @@ final class VPNModel: ObservableObject {
         if next.state != previous.state { pendingTrust = false }
         if case .on = next.state, !previous.state.isOn { onConnected() }
         if previous.state.isOn, next.state == .dropped {
-            onDropped((entry(next.profileID) ?? defaultEntry)?.profile.name ?? "VPN")
+            onDropped(entry(next.profileID)?.profile.name ?? "VPN")
         }
         if next.state == .off, let target = switchTarget {
             switchTarget = nil

@@ -27,7 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var seed: [(VPNProfile, Secret?)] = []
         if scenarioName != nil {
             seed = [
-                (VPNProfile(name: "Ofis VPN", host: "vpn.example.com", username: "deneme", isDefault: true), Secret("deneme")),
+                (VPNProfile(name: "Ofis VPN", host: "vpn.example.com", username: "deneme"), Secret("deneme")),
                 (VPNProfile(name: "Yedek VPN", host: "yedek.example.com", username: "deneme"), Secret("deneme")),
             ]
         }

@@ -98,7 +98,7 @@ enum SnapshotMode {
 
     private static func sampleEntries(count: Int) -> [ProfileEntry] {
         let all = [
-            ProfileEntry(profile: VPNProfile(name: "Ofis VPN", host: "vpn.example.com", username: "deneme", isDefault: true), hasPassword: true),
+            ProfileEntry(profile: VPNProfile(name: "Ofis VPN", host: "vpn.example.com", username: "deneme"), hasPassword: true),
             ProfileEntry(profile: VPNProfile(name: "Yedek VPN", host: "yedek.example.com", username: "deneme"), hasPassword: true),
             ProfileEntry(profile: VPNProfile(name: "Deneme", host: "deneme.example.com", username: "deneme"), hasPassword: false),
         ]

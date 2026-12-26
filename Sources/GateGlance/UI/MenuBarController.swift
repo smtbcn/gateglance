@@ -56,7 +56,7 @@ enum StatusIcon {
     }
 }
 
-/// Durum çubuğu öğesi: sol tık eylemi yapar, sağ tık ve Ctrl+tık paneli açar.
+/// Durum çubuğu öğesi: sol ya da sağ tık (Ctrl+tık, klavye, VoiceOver dahil) paneli açar ya da kapatır.
 @MainActor
 final class MenuBarController: NSObject, NSPopoverDelegate {
     private let model: VPNModel
@@ -91,13 +91,6 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             button.action = #selector(statusItemClicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             button.imagePosition = .imageOnly
-            // VoiceOver ve klavye: "basma" eylemi sol tık gibi çalışır, panel için ayrı eylem sunulur.
-            button.setAccessibilityCustomActions([
-                NSAccessibilityCustomAction(name: "Paneli aç") { [weak self] in
-                    MainActor.assumeIsolated { self?.showPopover() }
-                    return true
-                }
-            ])
         }
 
         model.objectWillChange
@@ -163,25 +156,12 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
         let event = NSApp.currentEvent
         let isMouseUp = event?.type == .leftMouseUp || event?.type == .rightMouseUp
-        let secondary = event?.type == .rightMouseUp || (event?.modifierFlags.contains(.control) ?? false)
 
         // Geçici panel, simgeye basılınca fare düğmesi bırakılmadan kapanır; o tıklamayı yok say.
         if isMouseUp, Date().timeIntervalSince(lastPopoverClose) < 0.25 { return }
 
-        // Klavye ve VoiceOver etkinleştirmesi fare olayı değildir: eylem yerine panel açılır.
-        if !isMouseUp || secondary {
-            if popover.isShown { closePopover() } else { showPopover() }
-            return
-        }
-        if popover.isShown {
-            closePopover()
-            return
-        }
-        switch model.performClick() {
-        case .showPanel: showPopover()
-        case .newProfile: actions.editProfile(nil)
-        case .connect, .disconnect, .nothing: break
-        }
+        // Sol tık, sağ tık, klavye ve VoiceOver basması aynı işi yapar.
+        if popover.isShown { closePopover() } else { showPopover() }
     }
 
     func showPopover() {

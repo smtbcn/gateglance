@@ -7,7 +7,6 @@ final class ProfileEditorModel: ObservableObject {
     let id: UUID
     let isNew: Bool
     let hasStoredPassword: Bool
-    private let isDefault: Bool
     private let vpn: VPNModel
 
     @Published var draft: ProfileDraft
@@ -23,7 +22,6 @@ final class ProfileEditorModel: ObservableObject {
         id = entry?.id ?? UUID()
         isNew = entry == nil
         hasStoredPassword = entry?.hasPassword ?? false
-        isDefault = entry?.profile.isDefault ?? false
         draft = entry.map { ProfileDraft(profile: $0.profile) } ?? ProfileDraft()
     }
 
@@ -38,7 +36,7 @@ final class ProfileEditorModel: ObservableObject {
 
     @discardableResult
     func validate() -> VPNProfile? {
-        let result = ProfileValidator.validate(draft, id: id, isDefault: isDefault)
+        let result = ProfileValidator.validate(draft, id: id)
         var found = result.errors
         let secret = Secret(password)
         if !password.isEmpty || isNew || !hasStoredPassword {

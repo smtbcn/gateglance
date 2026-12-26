@@ -231,7 +231,7 @@ Aynı anda tek VPN açılır; başka profil seçilirse önce açık olanı kapat
 Kasa          { sürüm, vpn: [VPNProfili], sunucular: [Sunucu] }
 
 VPNProfili    { id, ad, adres, port, kullanıcı, şifre*, parmakİzleri[],
-                realm?, denetimAdresi?, varsayılan }
+                realm?, denetimAdresi? }
 
 Sunucu        { id, kısaAd, adres, port, kullanıcı, şifre*?, özelAnahtar*?,
                 anahtarParolası*?, sunucuAnahtarları[], kip: şifreli|şifresiz,
@@ -244,7 +244,7 @@ Yardımcı çağrıları: `liste`, `vpnKaydet`, `vpnSil`, `vpnAç(id)`, `vpnKapa
 
 ## 9. Ekranlar
 
-1. **Menü çubuğu simgesi.** Kapalı: sistem renginde. Açılıyor: hareketli. Açık: yeşil. Koptu veya yanıt yok: turuncu. Hata: kırmızı. Durum simge şekliyle de ayrılır. Sol tık varsayılan VPN'i açar/kapatır, sağ tık paneli açar.
+1. **Menü çubuğu simgesi.** Kapalı: sistem renginde. Açılıyor: hareketli. Açık: yeşil. Koptu veya yanıt yok: turuncu. Hata: kırmızı. Durum simge şekliyle de ayrılır. Sol ya da sağ tık paneli açar/kapatır; VPN yalnız paneldeki anahtarla açılıp kapanır.
 2. **Panel** (330 pt, MacGlance görünümü). Üstte VPN profilleri ve anahtarları, altında SSH sunucuları: ad, kip rozeti, erişim anahtarı. En altta Ayarlar ve Çıkış.
 3. **VPN profili penceresi.** Ad, adres, port, kullanıcı, şifre, parmak izi, denetim adresi.
 4. **Sunucu penceresi.** Kısa ad, adres, port, kullanıcı, kip, şifre, anahtar yükleme, varsa "Anahtarla atlanabilir" uyarısı.
@@ -292,7 +292,7 @@ Her aşama sonunda durulur ve onay beklenir.
 | # | Karar | Öneri |
 |---|---|---|
 | 1 | İmza: ad-hoc mu, Developer ID mi? | **Karar verildi:** kullanıcının kişisel Developer ID kimliği. Güvenlik için her yeni sürümde bir kez Mac şifresi ya da Touch ID onayı istenecek. |
-| 2 | Sol tık ne yapsın? | **Karar verildi:** sol tık VPN'i açıp kapatır, sağ tık paneli açar. Uygulama üzerinden açık SSH oturumu varsa kapatmadan önce sorulması öneri olarak duruyor (2. bölüm). |
+| 2 | Sol tık ne yapsın? | **Karar verildi:** sol ve sağ tık paneli açar; VPN paneldeki anahtarla açılıp kapanır. Uygulama üzerinden açık SSH oturumu varsa kapatmadan önce sorulması öneri olarak duruyor (2. bölüm). |
 | 3 | Şifreli olacak sunucular şifreyle girişi kabul ediyor mu? | Üç sunucu da şifre yöntemini ilan ediyor (denetimde ölçüldü, şifre gönderilmedi). Gerçek şifreyle giriş geçişte denenecek. "Onaylı" kip ilk sürümde yok. |
 | 4 | Şifreli sunucuların anahtarları `~/.ssh` klasöründen kaldırılsın mı? | Evet, geçişin son adımında. Üç sunucu aynı dosyayı kullandığı için bölüm 10'daki sırayla. Yoksa kip `ssh -i` ile atlanır. |
 | 5 | Bağlantı kopunca VPN kendiliğinden yeniden açılsın mı? | **Karar verildi:** hayır, yalnız uyarı verilir. Otomatik açma ileride eklenebilir. |

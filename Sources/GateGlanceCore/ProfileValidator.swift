@@ -59,7 +59,7 @@ public enum ProfileValidator {
 
     // MARK: Bütün profil
 
-    public static func validate(_ draft: ProfileDraft, id: UUID = UUID(), isDefault: Bool = false) -> ProfileValidation {
+    public static func validate(_ draft: ProfileDraft, id: UUID = UUID()) -> ProfileValidation {
         var errors: [ProfileField: String] = [:]
         func take<T>(_ field: ProfileField, _ result: Result<T, FieldError>) -> T? {
             switch result {
@@ -83,14 +83,14 @@ public enum ProfileValidator {
         }
         let profile = VPNProfile(
             id: id, name: name, host: host, port: port, username: username,
-            trustedCerts: certs, realm: realm, probeAddress: probe, isDefault: isDefault
+            trustedCerts: certs, realm: realm, probeAddress: probe
         )
         return ProfileValidation(profile: profile, errors: [:])
     }
 
     /// Hazır bir profili yeniden denetler (bağlantı anı).
     public static func validate(_ profile: VPNProfile) -> ProfileValidation {
-        validate(ProfileDraft(profile: profile), id: profile.id, isDefault: profile.isDefault)
+        validate(ProfileDraft(profile: profile), id: profile.id)
     }
 
     // MARK: Alanlar

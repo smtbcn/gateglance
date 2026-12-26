@@ -2,12 +2,12 @@ import XCTest
 @testable import GateGlanceCore
 
 final class FakeVPNServiceTests: XCTestCase {
-    private func sampleProfile(_ name: String = "Ofis VPN", isDefault: Bool = false, certs: [String] = []) -> VPNProfile {
-        VPNProfile(name: name, host: "vpn.example.com", port: 443, username: "deneme", trustedCerts: certs, isDefault: isDefault)
+    private func sampleProfile(_ name: String = "Ofis VPN", certs: [String] = []) -> VPNProfile {
+        VPNProfile(name: name, host: "vpn.example.com", port: 443, username: "deneme", trustedCerts: certs)
     }
 
     private func service(_ scenario: FakeScenario, certs: [String] = []) -> (FakeVPNService, VPNProfile) {
-        let profile = sampleProfile(isDefault: true, certs: certs)
+        let profile = sampleProfile(certs: certs)
         return (FakeVPNService(scenario: scenario, timings: .zero, seed: [(profile, Secret("deneme"))]), profile)
     }
 
@@ -87,7 +87,7 @@ final class FakeVPNServiceTests: XCTestCase {
     }
 
     func testDisconnectWhileConnectingEndsOffWithoutError() async throws {
-        let profile = sampleProfile(isDefault: true)
+        let profile = sampleProfile()
         let service = FakeVPNService(scenario: .success, timings: FakeTimings(step: .seconds(30), drop: .zero, disconnect: .zero, slowDisconnect: .zero), seed: [(profile, Secret("deneme"))])
         try await service.connect(id: profile.id)
         await service.disconnect()
@@ -162,7 +162,6 @@ final class FakeVPNServiceTests: XCTestCase {
         let entries = await service.profiles()
         XCTAssertEqual(entries.count, 1)
         XCTAssertTrue(entries[0].hasPassword)
-        XCTAssertTrue(entries[0].profile.isDefault, "ilk profil varsayılan olur")
     }
 
     func testEditingKeepsStoredPassword() async throws {
@@ -175,23 +174,16 @@ final class FakeVPNServiceTests: XCTestCase {
         XCTAssertTrue(entries[0].hasPassword)
     }
 
-    func testDefaultHandling() async throws {
+    func testDeleteRemovesProfile() async throws {
         let service = FakeVPNService(scenario: .success, timings: .zero)
         let first = sampleProfile("Ofis VPN")
         let second = sampleProfile("Yedek VPN")
         try await service.save(first, newPassword: Secret("deneme"))
         try await service.save(second, newPassword: Secret("deneme"))
-        var entries = await service.profiles()
-        XCTAssertEqual(entries.filter { $0.profile.isDefault }.map(\.id), [first.id])
-
-        try await service.setDefault(id: second.id)
-        entries = await service.profiles()
-        XCTAssertEqual(entries.filter { $0.profile.isDefault }.map(\.id), [second.id])
 
         try await service.delete(id: second.id)
-        entries = await service.profiles()
+        let entries = await service.profiles()
         XCTAssertEqual(entries.map(\.id), [first.id])
-        XCTAssertTrue(entries[0].profile.isDefault, "silinen varsayılanın yerine biri seçilir")
 
         do {
             try await service.delete(id: UUID())
@@ -214,7 +206,7 @@ final class FakeVPNServiceTests: XCTestCase {
     }
 
     func testProfileWithoutStoredPasswordCannotConnect() async throws {
-        let profile = sampleProfile(isDefault: true)
+        let profile = sampleProfile()
         let service = FakeVPNService(scenario: .success, timings: .zero, seed: [(profile, nil)])
         let entries = await service.profiles()
         XCTAssertFalse(entries[0].hasPassword)

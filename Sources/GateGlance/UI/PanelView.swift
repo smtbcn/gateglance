@@ -7,7 +7,7 @@ struct PanelActions {
     var quit: () -> Void = {}
 }
 
-/// Menü çubuğu simgesine sağ tıklayınca açılan panel.
+/// Menü çubuğu simgesine tıklayınca açılan panel.
 struct PanelView: View {
     @ObservedObject var model: VPNModel
     var actions: PanelActions
@@ -29,10 +29,6 @@ struct PanelView: View {
                     emptyState
                 } else {
                     profileList
-                    Text("Sol tık varsayılan profili açar ya da kapatır. Sağ tık bu paneli açar.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(14)
@@ -64,7 +60,7 @@ struct PanelView: View {
                 .accessibilityHidden(true)
             Text("Henüz VPN profili yok")
                 .font(.headline)
-            Text("Bir profil ekleyin; sonra menü çubuğu simgesine tıklayarak bağlanırsınız.")
+            Text("Bir profil ekleyin; sonra buradaki anahtarla bağlanırsınız.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -115,7 +111,7 @@ struct SimulatedBanner: View {
     }
 }
 
-/// Tek profil: ad, durum metni, varsayılan yıldızı, düzenle ve anahtar. Adres ve kullanıcı gösterilmez.
+/// Tek profil: ad, durum metni, düzenle ve anahtar. Adres ve kullanıcı gösterilmez.
 struct ProfileRow: View {
     @ObservedObject var model: VPNModel
     let entry: ProfileEntry
@@ -138,17 +134,6 @@ struct ProfileRow: View {
                 }
                 .accessibilityElement(children: .combine)
                 Spacer(minLength: 4)
-
-                Button {
-                    if !entry.profile.isDefault { model.setDefault(entry.id) }
-                } label: {
-                    Image(systemName: entry.profile.isDefault ? "star.fill" : "star")
-                        .foregroundStyle(entry.profile.isDefault ? Color.yellow : Color.secondary)
-                        .frame(width: 22, height: 22)
-                }
-                .buttonStyle(.plain)
-                .help(entry.profile.isDefault ? "Varsayılan profil" : "Varsayılan yap")
-                .accessibilityLabel(entry.profile.isDefault ? "Varsayılan profil" : "Varsayılan yap")
 
                 Button(action: editProfile) {
                     Image(systemName: "pencil")

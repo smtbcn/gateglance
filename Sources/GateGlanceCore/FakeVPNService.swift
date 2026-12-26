@@ -51,9 +51,7 @@ public actor FakeVPNService: VPNService {
     public init(scenario: FakeScenario = .success, timings: FakeTimings = .demo, seed: [(VPNProfile, Secret?)] = []) {
         self.scenario = scenario
         self.timings = timings
-        var initial = seed.map { Stored(profile: $0.0, password: $0.1) }
-        Self.normalizeDefault(&initial, preferring: nil)
-        stored = initial
+        stored = seed.map { Stored(profile: $0.0, password: $0.1) }
         var start = TunnelMachine()
         if scenario == .external { start.handle(.externalAppeared) }
         machine = start
@@ -80,19 +78,12 @@ public actor FakeVPNService: VPNService {
         } else {
             stored.append(Stored(profile: profile, password: newPassword))
         }
-        Self.normalizeDefault(&stored, preferring: profile.isDefault ? profile.id : nil)
     }
 
     public func delete(id: UUID) throws {
         guard let index = stored.firstIndex(where: { $0.profile.id == id }) else { throw VPNServiceError.notFound }
         if machine.status.profileID == id, machine.status.state.isActive { throw VPNServiceError.profileInUse }
         stored.remove(at: index)
-        Self.normalizeDefault(&stored, preferring: nil)
-    }
-
-    public func setDefault(id: UUID) throws {
-        guard stored.contains(where: { $0.profile.id == id }) else { throw VPNServiceError.notFound }
-        Self.normalizeDefault(&stored, preferring: id)
     }
 
     public func connect(id: UUID) throws {
@@ -207,12 +198,5 @@ public actor FakeVPNService: VPNService {
 
     private func removeContinuation(_ id: UUID) {
         continuations[id] = nil
-    }
-
-    /// Her zaman en çok bir varsayılan olur; liste doluysa en az bir varsayılan vardır.
-    private static func normalizeDefault(_ items: inout [Stored], preferring id: UUID?) {
-        guard !items.isEmpty else { return }
-        let chosen = id ?? items.first(where: { $0.profile.isDefault })?.profile.id ?? items[0].profile.id
-        for index in items.indices { items[index].profile.isDefault = items[index].profile.id == chosen }
     }
 }

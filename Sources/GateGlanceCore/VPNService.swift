@@ -31,7 +31,6 @@ public protocol VPNService: Sendable {
     /// `newPassword` boşsa kayıtlı şifre korunur; yeni profilde şifre zorunludur.
     func save(_ profile: VPNProfile, newPassword: Secret?) async throws
     func delete(id: UUID) async throws
-    func setDefault(id: UUID) async throws
     func connect(id: UUID) async throws
     func disconnect() async
     /// İlk değer güncel durumdur; sonra değişiklikler gelir.

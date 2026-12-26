@@ -12,7 +12,6 @@ public struct VPNProfile: Identifiable, Equatable, Codable, Sendable {
     public var realm: String?
     /// "adres:port" biçiminde isteğe bağlı canlılık denetimi.
     public var probeAddress: String?
-    public var isDefault: Bool
 
     public init(
         id: UUID = UUID(),
@@ -22,8 +21,7 @@ public struct VPNProfile: Identifiable, Equatable, Codable, Sendable {
         username: String,
         trustedCerts: [String] = [],
         realm: String? = nil,
-        probeAddress: String? = nil,
-        isDefault: Bool = false
+        probeAddress: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -33,7 +31,6 @@ public struct VPNProfile: Identifiable, Equatable, Codable, Sendable {
         self.trustedCerts = trustedCerts
         self.realm = realm
         self.probeAddress = probeAddress
-        self.isDefault = isDefault
     }
 }
 
