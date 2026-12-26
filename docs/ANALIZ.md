@@ -54,16 +54,34 @@ Kurulum anında Homebrew'daki dosya zaten bozulmuşsa bu önlemler onu yakalamaz
 
 ### Yardımcıyı kim çağırabilir
 
-Kurulum betiği uygulamanın imza şartını root'a ait bir dosyaya yazar. Yardımcı her XPC bağlantısında bu şartı (`setCodeSigningRequirement`) ve kullanıcı numarasını denetler.
+Kurulum betiği uygulamanın imza şartını root'a ait bir dosyaya yazar. Yardımcı her XPC bağlantısında bu şartı (`setCodeSigningRequirement`) ve kullanıcı numarasını denetler. Şart, Developer ID ile imzalı sürümde bile o derlemenin özetini (`cdhash`) içerir; nedeni aşağıda.
 
 | İmza | Kaydedilen şart | Yeniden derlemede |
 |---|---|---|
 | Ad-hoc | O derlemenin özeti (`cdhash`) | Özet değişiyor [Ö]. Her güncellemede `sudo` ile yeniden kurulum gerekir. |
-| Developer ID | Ekip kimliği + uygulama kimliği | Aynı kalır [B]. |
+| Developer ID | Ekip kimliği + uygulama kimliği + `cdhash` | Özet değişir. Yeni sürüm sistem onay penceresiyle tanıtılır, `sudo` gerekmez [T, 1c'de denenecek]. |
 
 Ad-hoc imzada yalnız uygulama kimliğine bakmak işe yaramıyor: aynı kimliği taşıyan sahte bir ikili denetimi geçti, `cdhash` şartı ise onu reddetti [Ö]. Uygulama "hardened runtime" ile imzalanır; bununla `DYLD_INSERT_LIBRARIES` enjeksiyonu engellendi [Ö].
 
 Kullanıcının kendi adına kayıtlı bir Developer ID kimliği var [Ö]; geliştirme derlemeleri onunla imzalanacak (karar 1). `build.sh` kimliği depoya girmeyen yerel bir ayardan okur, ayar yoksa ad-hoc imzalar. İmza henüz denenmedi.
+
+### İmza anahtarının aynı Mac'te durması
+
+Developer ID anahtarı kullanıcının Anahtarlığında durur. Aynı hesaptaki bir süreç `codesign` komutunu sormadan çalıştırabiliyorsa aynı ekip ve uygulama kimliğiyle sahte uygulama imzalayabilir. Yalnız ekip kimliğine bakan bir yardımcı onu gerçek uygulama sanar. Aynı şart, `/Applications` altına geri konan eski ve açıklı bir sürümü de kabul eder.
+
+| Seçenek | Sonuç |
+|---|---|
+| **`cdhash` sabitleme, yeni sürüme sistem onayı** | **Öneri.** Sahte istemcinin ve eski sürümün özeti tutmaz. Güncellemede bir kez Mac şifresi ya da Touch ID istenir. |
+| `cdhash` sabitleme, her güncellemede `sudo` | Aynı koruma, daha zahmetli. Ad-hoc imzada bu kullanılır, sistem onayı çalışmazsa Developer ID'de de buna dönülür. |
+| İmza anahtarının her kullanımda sorması | Tek başına yetmez. Bir kez verilen "Her Zaman İzin Ver" korumayı kaldırır, eski sürüm sorununu çözmez. Ek önlem olarak kullanıcıya önerilebilir. |
+
+Yeni sürüm tanıtılırken yardımcı ekip kimliğini de arar ve kayıtlıdan düşük derleme numarasını reddeder.
+
+### Hassas işlemlerin onayı yardımcıda denetlenir
+
+Onay yalnız uygulamada sorulsaydı, uygulamanın yerine geçen bir istemci onu atlardı. Bu yüzden onayı macOS yetkilendirme hizmeti (Authorization Services) verir, yardımcı da işlemi yapmadan önce bu yetkiyi kendisi doğrular [B, 1c'de denenecek]. Yetki kısa ömürlüdür ve başka işleme devredilmez. Kapsamı: yeni uygulama sürümünü tanıtma, sunucuyu Şifresiz yapma, kapalı erişimi açma, kayıtlı SSH şifresini gösterme, güvenilen sertifikayı değiştirme.
+
+Kalan sınır: kullanıcı kendi başlatmadığı bir onay penceresini kabul ederse korumalar aşılır. Pencere metni hangi işlemin onaylandığını yazar.
 
 ## 3. VPN şifresinin geçişi
 
@@ -93,14 +111,14 @@ Kasa `/Library/Application Support/GateGlance/` altında, 0600 root. İçerik AE
 
 Sır olmayan alanlar (ad, adres, kullanıcı) da kasadadır. `UserDefaults` yalnız görünüm tercihlerini tutar.
 
-Kasada kayıtlı şifreyi değiştirmek, bir sunucuyu Şifresiz yapmak ve kayıtlı SSH şifresini görmek Touch ID ya da Mac şifresi ister. Bu pencere (`LocalAuthentication`) entitlement olmadan kullanılabilir görünüyor [Ö]. Ölçüm anında bu Mac'te biyometri kullanılamıyordu [Ö], o durumda macOS Mac şifresini sorar; uygulama şifreyi görmez.
+Hassas işlemler Touch ID ya da Mac şifresi ister; onayı yardımcı doğrular (bölüm 2). Ölçüm anında bu Mac'te biyometri kullanılamıyordu [Ö], o durumda macOS Mac şifresini sorar; uygulama şifreyi görmez.
 
 ## 5. `ssh sunucu1` nasıl çalışır
 
 `~/.ssh/config` başına, kullanıcı onayıyla ve yedek alınarak eklenir:
 
 ```
-Match exec "/Applications/GateGlance.app/Contents/MacOS/gg-ssh hazirla %n"
+Match exec "/Applications/GateGlance.app/Contents/MacOS/gg-ssh hazirla '%n'"
   Include ~/.gateglance/run/%n.conf
 Match all
 ```
@@ -108,6 +126,14 @@ Match all
 1. `ssh` bağlanmadan önce `gg-ssh` komutunu çalıştırır.
 2. Ad uygulamada yoksa komut "hayır" der ve `ssh` eskisi gibi davranır.
 3. Ad varsa uygulama o sunucunun ayarını 0700 klasörde 0600 bir dosyaya yazar, `ssh` okur, dosya birkaç saniye sonra silinir.
+
+`%n` kabuktan geçer ve dosya yolunun parçası olur. Bağlantı kurmadan denendi (OpenSSH 10.3) [Ö]:
+
+- `$(...)`, ters tırnak, `;`, `|`, `&`, tırnak, boşluk içeren ve `-` ile başlayan adları `ssh` komutu çalıştırmadan reddediyor.
+- `*` adı tırnaksız `%n` ile kabukta dosya adlarına açılıyor. Bu yüzden `'%n'` tırnaklı yazılır.
+- `../ad` komuta ulaşıyor. Komut "evet" derse `ssh` klasör dışındaki dosyayı okuyor; `*` da klasördeki başka bir sunucunun ayarını okutuyor.
+
+`gg-ssh` bu nedenle adı yalnız kayıtlı kısa adlarla birebir karşılaştırır; dosya yolunu gelen addan değil kayıttan üretir. Eşleşme yoksa "hayır" der. Kısa ad `.` veya `-` ile başlayamaz.
 
 Dosyada şifre veya anahtar olmaz. Adres, kullanıcı ve port kısa süre diskte durur; bunları `ssh -G sunucu1` da gösterir. Yani bu alanlar terminalden gizlenmiş sayılmaz.
 
@@ -147,7 +173,7 @@ Dosyada şifre veya anahtar olmaz. Adres, kullanıcı ve port kısa süre diskte
 | `BatchMode=yes` | Hata verir, istenen davranış bu | Çalışır | Hata verir |
 | Kasadaki şifre | Bağlantı için verilmez | Yalnız uygulamanın başlattığı `ssh` alır | Verilmez |
 
-Ana bağlantı ilk `ssh` çağrısında açılır. Askpass isteğini yanıtlamadan önce uygulama, soran sürecin kendi `gg-ssh` ikilisi ve ebeveyninin kendi başlattığı `ssh` olduğunu denetler. Sunucunun anahtarı ilk bağlantıda pencerede onaylatılır ve kasada tutulur; değişirse bağlantı durur.
+Ana bağlantı ilk `ssh` çağrısında açılır. Askpass isteğini yanıtlamadan önce uygulama, soran sürecin özeti derlemede uygulamaya yazılmış `gg-ssh` ikilisi ve ebeveyninin kendi başlattığı `ssh` olduğunu denetler. Sunucunun anahtarı ilk bağlantıda pencerede onaylatılır ve kasada tutulur; değişirse bağlantı durur.
 
 Sınırlar:
 
@@ -164,7 +190,8 @@ Varsayılan karşı taraf: kullanıcıyla aynı Mac hesabında çalışan, termi
 - VPN şifresini okumayı. Kasa root'a ait, yardımcıda şifreyi döndüren çağrı yok.
 - Şifresiz sunucunun şifresini veya özel anahtarını terminalden istemeyi. Terminal açık bağlantıyı kullanır, sırrı görmez.
 - Şifreli sunucuya `ssh sunucu1` ile şifresiz girmeyi.
-- Yardımcıya başka bir programdan komut vermeyi ve yardımcı üzerinden root yetkisi almayı.
+- Yardımcıya başka bir programdan komut vermeyi. Aynı Developer ID ile imzalanmış sahte uygulama ve geri konan eski sürüm de buna dahildir. Bu madde 1b ve 1c testleri geçene kadar hedeftir; geçmezse "engellemez" listesine taşınır.
+- Yardımcı üzerinden root yetkisi almayı.
 - Diskten veya yedekten kopyalanan kasayı başka makinede açmayı.
 
 **Engellemez**
@@ -173,8 +200,9 @@ Varsayılan karşı taraf: kullanıcıyla aynı Mac hesabında çalışan, termi
 - Şifresiz sunucuda aynı hesaptaki her sürecin bağlanmasını. Kip bunun için var; program ayırt edilmez.
 - Şifreyi başka yerden bilen birinin onu terminale yazmasını (sohbet geçmişi, not dosyası, eski betikler).
 - Kullanıcının yazdığı şifreyi klavye izleme, ekran okuma veya sahte `ssh` ile yakalamayı. Şifre, denetlenen bir terminale yazılırsa o terminali yöneten süreç görebilir.
-- Erişilebilirlik izni olan bir sürecin GateGlance düğmelerine tıklamasını. VPN'i açıp kapatabilir; kip değiştirme ayrıca Touch ID/Mac şifresi ister.
+- Erişilebilirlik izni olan bir sürecin GateGlance düğmelerine tıklamasını. VPN'i açıp kapatabilir; hassas işlemler ayrıca sistem onayı ister.
 - `~/.ssh/config` satırlarının silinmesini veya değiştirilmesini. Bu durumda sır sızmaz, kayıtlı ad çalışmaz.
+- Kullanıcının, kendi başlatmadığı bir sistem onay penceresini kabul etmesini.
 - Root yetkisi almış bir süreci. Mac şifresini bilen veya açık `sudo` oturumunu kullanan süreç her şeyi yapabilir.
 
 VPN şifresini Anahtarlık'a `security` komutuyla yazan betiklerden geçişte eski kayıt silinmelidir. Böyle bir kayda varsayılan olarak aynı komut sormadan erişir [T, sır okumamak için denenmedi]; kayıt durdukça terminal kullanan bir süreç şifreyi oradan alabilir.
@@ -212,7 +240,7 @@ Sunucu        { id, kısaAd, adres, port, kullanıcı, şifre*?, özelAnahtar*?,
 
 `*` sırdır. Yardımcı listede yalnız "kayıtlı / kayıtlı değil" bilgisini verir. Şifreli kipte şifreyi kaydetmek isteğe bağlıdır, önerilen boş bırakmaktır. Kısa ad harf, rakam, nokta, tire ve alt çizgiyle sınırlıdır.
 
-Yardımcı çağrıları: `liste`, `vpnKaydet`, `vpnSil`, `vpnAç(id)`, `vpnKapat`, `durum`; 2. bölümde `sunucuKaydet`, `sunucuSil`, `kipDeğiştir`, `sunucuSırrı(id)`. Sonuncusu yalnız imzası doğrulanmış uygulamaya, erişimi açık ve Şifresiz sunucular için yanıt verir. Kayıtlı şifreyi gösterme bunun dışında ayrı bir çağrıdır ve uygulamada kimlik onayı ister.
+Yardımcı çağrıları: `liste`, `vpnKaydet`, `vpnSil`, `vpnAç(id)`, `vpnKapat`, `durum`; 2. bölümde `sunucuKaydet`, `sunucuSil`, `kipDeğiştir`, `sunucuSırrı(id)`. Sonuncusu yalnız imzası doğrulanmış uygulamaya, erişimi açık ve Şifresiz sunucular için yanıt verir. Kayıtlı şifreyi gösterme ayrı bir çağrıdır; yardımcı sistem onayını doğrulamadan yanıt vermez.
 
 ## 9. Ekranlar
 
@@ -234,7 +262,8 @@ Yardımcı çağrıları: `liste`, `vpnKaydet`, `vpnSil`, `vpnAç(id)`, `vpnKapa
 
 1. `~/.ssh/config` yedeklenir, üç satır eklenir. Uygulamada kayıtlı olmayan adlar etkilenmez.
 2. Sunucular tek tek taşınır: uygulamaya girilir, denenir, sonra eski `Host` bloğu kaldırılır. Blok kalırsa eski `IdentityFile` satırı yeni ayara eklenir.
-3. Şifreli olacak sunucuda anahtar dosyası en son kaldırılır. Öncesinde sunucunun şifreyle girişi kabul ettiği ayrı bir oturumla doğrulanır; yoksa erişim kilitlenebilir.
+3. Taşınacak üç sunucu aynı anahtar dosyasını kullanıyor (denetimde görüldü). Dosyayı kaldırmak üçünü birden etkiler. Sıra şöyledir: üç sunucu da uygulamaya taşınır ve denenir; anahtarı git veya başka bir araç kullanıyor mu bakılır; Şifresiz kalacaklar için anahtar kasaya alınır; dosya en son, şifreli bir yedeği alındıktan sonra kaldırılır. Şifreli olacak sunucunun `authorized_keys` satırını silmek daha kesin çözümdür, sunucuda değişiklik olduğu için ayrıca kullanıcı onayı ister.
+4. Şifreli olacak sunucuda anahtar en son kaldırılır. Öncesinde sunucunun şifreyle girişi kabul ettiği ayrı bir oturumla doğrulanır; yoksa erişim kilitlenebilir.
 
 Geri dönüş: üç satırı silmek veya yedeği geri koymak. Yardımcı için `sudo ./yardimci-kaldir.sh`.
 
@@ -251,10 +280,10 @@ Her aşama sonunda durulur ve onay beklenir.
 | Aşama | İş | Test |
 |---|---|---|
 | 1a | Uygulama iskeleti, simge, panel, profil penceresi, sahte yardımcı | Durum makinesi birim testleri, açık/koyu ekran görüntüleri |
-| 1b | Yardımcı, kasa, XPC, girdi denetimi, sahte `openfortivpn` | Root'suz test kipinde: doğru/yanlış şifre, sertifika değişimi, kopma, geç kapanma. Zararlı girdiler (satır sonu, `-` ile başlayan, `pppd-plugin`). Sahte imzalı istemci reddi. Test şifresinin `ps`, ortam, günlük ve dosyalarda aranması. |
-| 1c | Kurulum/kaldırma betikleri | Kullanıcı inceler ve `sudo` ile çalıştırır. Dosya sahipliği, Secure Enclave, çökme sonrası sahiplenme, kaldırınca iz kalmaması. VPN açılmaz. |
+| 1b | Yardımcı, kasa, XPC, girdi denetimi, sahte `openfortivpn` | Root'suz test kipinde: doğru/yanlış şifre, sertifika değişimi, kopma, geç kapanma. Zararlı girdiler (satır sonu, `-` ile başlayan, `pppd-plugin`). İstemci reddi: ad-hoc sahte, düşük derleme numarası ve aynı kimlikle imzalanmış sahte istemci. Sonuncusu gerçek imza kullanır, önce kullanıcıya sorulur. Test şifresinin `ps`, ortam, günlük ve dosyalarda aranması. |
+| 1c | Kurulum/kaldırma betikleri, sistem onayı | Kullanıcı inceler ve `sudo` ile çalıştırır. Dosya sahipliği, Secure Enclave, onaysız hassas işlem çağrısının reddi, yeni sürüm tanıtma, çökme sonrası sahiplenme, kaldırınca iz kalmaması. VPN açılmaz. |
 | 1d | Gerçek VPN denemesi | Yalnız kullanıcı onayıyla ve VPN'e bağlı iş yokken. Aç, kapat, uyku-uyanma, ağ değişimi; rota ve DNS'in eski haline dönmesi. |
-| 2a | `gg-ssh`, sunucu penceresi, kipler | Yerel şifreli ve anahtarlı test sunucuları, ayrı `-F` ayarıyla. `ssh`, `scp`, `rsync`, `git`, `BatchMode`, paralel oturum, erişim kapatma. `~/.ssh` dosyalarına dokunulmaz. |
+| 2a | `gg-ssh`, sunucu penceresi, kipler | Yerel şifreli ve anahtarlı test sunucuları, ayrı `-F` ayarıyla. `ssh`, `scp`, `rsync`, `git`, `BatchMode`, paralel oturum, erişim kapatma. Kötü niyetli adlar: `$(...)`, ters tırnak, `;`, boşluk, `*`, `../`, `-` ile başlayan. `~/.ssh` dosyalarına dokunulmaz. |
 | 2b | `~/.ssh/config` bağlantısı ve geçiş | Kullanıcı onayıyla, tek sunucuyla başlanır. Kayıtlı olmayan adların önce/sonra `ssh -G` karşılaştırması. |
 | 3 | Açık kaynak hazırlığı | README, lisans, sır taraması. Yayını kullanıcı yapar. |
 
@@ -262,11 +291,11 @@ Her aşama sonunda durulur ve onay beklenir.
 
 | # | Karar | Öneri |
 |---|---|---|
-| 1 | İmza: ad-hoc mu, Developer ID mi? | **Karar verildi:** kullanıcının kişisel Developer ID kimliği. |
+| 1 | İmza: ad-hoc mu, Developer ID mi? | **Karar verildi:** kullanıcının kişisel Developer ID kimliği. Güvenlik için her yeni sürümde bir kez Mac şifresi ya da Touch ID onayı istenmesi öneriliyor; kullanıcı onayı bekleniyor. |
 | 2 | Sol tık ne yapsın? | **Karar verildi:** sol tık VPN'i açıp kapatır, sağ tık paneli açar. Uygulama üzerinden açık SSH oturumu varsa kapatmadan önce sorulması öneri olarak duruyor (2. bölüm). |
-| 3 | Şifreli olacak sunucular şifreyle girişi kabul ediyor mu? Bugün anahtarla giriliyor, bilinmiyor. | Önce kontrol edilsin. Kabul etmeyen sunucuda anahtar kasaya alınıp her girişte Touch ID/Mac şifresi sorulsun ("Onaylı" kip). |
-| 4 | Şifreli sunucuların anahtarları `~/.ssh` klasöründen kaldırılsın mı? | Evet, geçişin son adımında. Yoksa kip `ssh -i` ile atlanır. |
+| 3 | Şifreli olacak sunucular şifreyle girişi kabul ediyor mu? | Üç sunucu da şifre yöntemini ilan ediyor (denetimde ölçüldü, şifre gönderilmedi). Gerçek şifreyle giriş geçişte denenecek. "Onaylı" kip ilk sürümde yok. |
+| 4 | Şifreli sunucuların anahtarları `~/.ssh` klasöründen kaldırılsın mı? | Evet, geçişin son adımında. Üç sunucu aynı dosyayı kullandığı için bölüm 10'daki sırayla. Yoksa kip `ssh -i` ile atlanır. |
 | 5 | Bağlantı kopunca VPN kendiliğinden yeniden açılsın mı? | **Karar verildi:** hayır, yalnız uyarı verilir. Otomatik açma ileride eklenebilir. |
 | 6 | Yardımcının bir kez `sudo` ile kurulması uygun mu? | Evet. Betik önce kullanıcıya gösterilir. |
 
-1a ve 1b aşamaları için bekleyen karar yok. 6 numara, 1c aşamasındaki kurulumdan önce gerekli.
+1b'den önce 1 numaradaki güncelleme onayı kararı gerekli. 6 numara, 1c aşamasındaki kurulumdan önce gerekli.
