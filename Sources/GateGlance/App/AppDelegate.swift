@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let isTestMode: Bool
     private let loginItem = LoginItem()
     private let model: VPNModel
+    private let ssh: SSHModel
     private let notifier: Notifier
     private var windows: WindowCoordinator?
     private var menuBar: MenuBarController?
@@ -16,7 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Test için: GATEGLANCE_DEFAULTS_SUITE ayrı bir tercih alanı kullanır (gerçek tercihlere dokunulmaz),
     /// GATEGLANCE_ALLOW_MULTIPLE=1 tek örnek korumasını atlar, GATEGLANCE_FAKE_SCENARIO sahte hizmetin
     /// senaryosunu seçer (success, wrongPassword, certificateChanged, dropsAfter, slowDisconnect, stuckDisconnect, external)
-    /// ve iki örnek profil yükler.
+    /// ve iki örnek profil ile iki örnek sunucu (`sunucu1`, `sunucu2`) yükler.
     override init() {
         let environment = ProcessInfo.processInfo.environment
         let suite = environment["GATEGLANCE_DEFAULTS_SUITE"].flatMap { UserDefaults(suiteName: $0) }
@@ -37,7 +38,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             service: AppDelegate.makeService(isTestMode: isTestMode, scenario: scenario, seed: seed),
             lastProfile: LastProfileStore(defaults: suite ?? .standard)
         )
+        let services = AppDelegate.makeSSHServices(isTestMode: isTestMode, seedSamples: scenarioName != nil)
+        ssh = SSHModel(servers: services.servers, sessions: services.sessions)
+        ssh.bypassCheck = services.bypassCheck
+        model.registrar = services.registrar
         super.init()
+    }
+
+    /// SSH tarafının hizmetleri. Bu tek yer gerçek hizmetlerin takılacağı yerdir.
+    struct SSHServices {
+        var servers: SSHServerService
+        var sessions: SSHSessionService
+        /// Yardımcının tanıtma hizmetiyle konuşan istemci (sürüm onayı). nil: kartta "Sürümü onayla" çıkmaz.
+        var registrar: HelperRegistering?
+        /// `~/.ssh/config` içinde sunucunun adresine giren anahtar var mı (salt okuma). nil: uyarı gösterilmez.
+        var bypassCheck: (@Sendable ([SSHServerEntry]) async -> Set<UUID>)?
+    }
+
+    // TAKILACAK (2a): yardımcı kuruluysa ve test kipinde değilse buraya gerçek hizmetler konur:
+    //   servers: XPC istemcisi (SSHServerService), sessions: GateGlanceSSH oturum katmanı (SSHSessionService),
+    //   registrar: HelperRegistrationClient (HelperRegistering), bypassCheck: anahtar uyarısı denetimi.
+    // Şimdilik yalnız yerel taklitler var; Sunucular grubunda eklenenler kalıcı olmaz ve "Deneme kipi" rozeti görünür.
+    private static func makeSSHServices(isTestMode: Bool, seedSamples: Bool) -> SSHServices {
+        SSHServices(
+            servers: PreviewSSHServerService(seed: seedSamples ? PreviewSSHSamples.entries() : []),
+            sessions: PreviewSSHSessionService(),
+            registrar: nil,
+            bypassCheck: nil
+        )
     }
 
     /// Yardımcı kuruluysa XPC istemcisi; değilse (ve test kipinde) sahte hizmet ve "Deneme kipi" satırı.
@@ -63,20 +91,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         MainMenu.install()
 
-        let windows = WindowCoordinator(vpn: model, settings: settings, loginItem: loginItem)
+        let windows = WindowCoordinator(vpn: model, ssh: ssh, settings: settings, loginItem: loginItem)
         self.windows = windows
         model.openEditor = { [weak windows] id in windows?.showEditor(for: id) }
+        ssh.openEditor = { [weak windows] id in windows?.showServerEditor(for: id) }
         model.onConnected = { [weak self] in self?.notifier.requestAuthorizationIfNeeded() }
         model.onDropped = { [weak self] name in self?.notifier.notifyDropped(profileName: name) }
 
-        let menuBar = MenuBarController(model: model)
+        let menuBar = MenuBarController(model: model, ssh: ssh)
         menuBar.actions = PanelActions(
             editProfile: { [weak windows] id in windows?.showEditor(for: id) },
+            editServer: { [weak windows] id in windows?.showServerEditor(for: id) },
             openSettings: { [weak windows] in windows?.showSettings() },
             quit: { NSApp.terminate(nil) }
         )
         self.menuBar = menuBar
         model.start()
+        ssh.start()
         observeWakeAndNetwork()
     }
 

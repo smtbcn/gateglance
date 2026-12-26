@@ -17,7 +17,8 @@ struct StatusCard: View {
             if case .on(let since) = status.state { stats(since: since) }
             if text.detail != nil { section { detailBlock } }
             if let pending = model.pendingSwitch, let target = model.entry(pending) { section { switchBlock(target: target) } }
-            if let notice = model.notice { section { noticeBlock(notice) } }
+            // Yardımcıya ulaşılamadı hem durumda hem uyarıda gelirse kart yalnız bir kez anlatır.
+            if let notice = model.notice, !(notice.isHelperUnavailable && isHelperMissing) { section { noticeBlock(notice) } }
         }
         .padding(Metrics.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -42,6 +43,11 @@ struct StatusCard: View {
         if status.state.isOn, model.noResponse { return "exclamationmark.shield.fill" }
         if status.state == .disconnecting, status.closeStuck { return "exclamationmark.shield.fill" }
         return status.state.symbolName
+    }
+
+    private var isHelperMissing: Bool {
+        if case .failed(.helperMissing) = status.state { return true }
+        return false
     }
 
     private var isOn: Bool {
@@ -190,7 +196,9 @@ struct StatusCard: View {
 
     @ViewBuilder
     private var detailActions: some View {
-        if model.entries.isEmpty {
+        if isHelperMissing {
+            helperButtons(hide: { model.disconnect() })
+        } else if model.entries.isEmpty {
             primary("Profil ekle") { actions.editProfile(nil) }
         } else if let entry {
             switch status.state {
@@ -239,14 +247,42 @@ struct StatusCard: View {
                 secondary("Gizle") { model.disconnect() }
             }
         case .helperMissing:
-            HStack {
-                primary("Yeniden dene") { model.retryHelper() }
-                secondary("Gizle") { model.disconnect() }
-            }
+            helperButtons(hide: { model.disconnect() })
         case .otpRequired:
             secondary("Gizle") { model.disconnect() }
         case .certificateChanged:
             EmptyView()
+        }
+    }
+
+    // MARK: Yardımcıya ulaşılamadı
+
+    /// "Yeniden dene" her zaman; yardımcı kuruluysa ve istemci takılıysa "Sürümü onayla" da. Onay yalnız kullanıcı basınca
+    /// ve sistem onayıyla yapılır; bu yüzden vurgulu değildir.
+    @ViewBuilder
+    private func helperButtons(hide: @escaping () -> Void) -> some View {
+        if model.canRegisterVersion {
+            if case .failed(let message) = model.registration { sentence(message) }
+            let working = model.registration == .working
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    primary("Yeniden dene") { model.retryHelper() }
+                    secondary(working ? "Onaylanıyor…" : "Sürümü onayla") { model.registerVersion() }.disabled(working)
+                    secondary("Gizle", action: hide)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        primary("Yeniden dene") { model.retryHelper() }
+                        secondary(working ? "Onaylanıyor…" : "Sürümü onayla") { model.registerVersion() }.disabled(working)
+                    }
+                    secondary("Gizle", action: hide)
+                }
+            }
+        } else {
+            HStack {
+                primary("Yeniden dene") { model.retryHelper() }
+                secondary("Gizle", action: hide)
+            }
         }
     }
 
@@ -321,10 +357,9 @@ struct StatusCard: View {
         VStack(alignment: .leading, spacing: 10) {
             sentence(notice.message)
             if notice.isHelperUnavailable {
-                HStack {
-                    primary("Yeniden dene") { model.retryHelper() }
-                    secondary("Gizle") { model.notice = nil }
-                }
+                // Reddedilen bağlantı ile çalışmayan yardımcı dışarıdan ayırt edilemez: iki olasılık da söylenir.
+                if model.canRegisterVersion { sentence(SSHPresentation.helperUnreachableDetail) }
+                helperButtons(hide: { model.notice = nil })
             } else {
                 secondary("Gizle") { model.notice = nil }
             }

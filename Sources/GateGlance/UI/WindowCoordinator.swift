@@ -5,13 +5,16 @@ import SwiftUI
 @MainActor
 final class WindowCoordinator: NSObject, NSWindowDelegate {
     private let vpn: VPNModel
+    private let ssh: SSHModel
     private let settings: Settings
     private let loginItem: LoginItem
     private var editors: [ObjectIdentifier: (window: NSWindow, model: ProfileEditorModel)] = [:]
+    private var serverEditors: [ObjectIdentifier: (window: NSWindow, model: SSHEditorModel)] = [:]
     private var settingsWindow: NSWindow?
 
-    init(vpn: VPNModel, settings: Settings, loginItem: LoginItem) {
+    init(vpn: VPNModel, ssh: SSHModel, settings: Settings, loginItem: LoginItem) {
         self.vpn = vpn
+        self.ssh = ssh
         self.settings = settings
         self.loginItem = loginItem
     }
@@ -30,13 +33,48 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
         present(window)
     }
 
+    func showServerEditor(for id: UUID?) {
+        if let id, let existing = serverEditors.values.first(where: { $0.model.id == id }) {
+            existing.window.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+            return
+        }
+        let choices = vpn.entries.map { SSHEditorModel.VPNChoice(id: $0.id, name: $0.profile.name) }
+        let model = SSHEditorModel(ssh: ssh, entry: ssh.entry(id), vpnProfiles: choices)
+        model.pickKeyFile = { await Self.pickKeyFile() }
+        // Form uzunsa ekrandan taşmasın: görünür alanın içinde kalır, düğmeler altta sabit durur.
+        let available = (NSScreen.main?.visibleFrame.height ?? 800) - 160
+        let window = makeWindow(title: model.title, content: ServerEditorView(model: model, maxContentHeight: max(320, available)))
+        model.close = { [weak window] in window?.close() }
+        serverEditors[ObjectIdentifier(window)] = (window, model)
+        present(window)
+    }
+
+    /// Özel anahtar dosyası seçici. Başlangıç klasörünü sistem seçer; hiçbir klasör kendiliğinden taranmaz.
+    private static func pickKeyFile() async -> URL? {
+        await withCheckedContinuation { continuation in
+            let panel = NSOpenPanel()
+            panel.title = "Özel anahtar dosyasını seçin"
+            panel.message = "Dosyanın içeriği GateGlance kasasına kaydedilir."
+            panel.prompt = "Seç"
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = false
+            panel.allowsMultipleSelection = false
+            panel.showsHiddenFiles = true
+            NSApp.activate()
+            panel.begin { response in
+                continuation.resume(returning: response == .OK ? panel.url : nil)
+            }
+        }
+    }
+
     func showSettings() {
         loginItem.refresh()
         if let settingsWindow {
             present(settingsWindow)
             return
         }
-        let window = makeWindow(title: "GateGlance Ayarları", content: SettingsView(settings: settings, loginItem: loginItem, model: vpn))
+        let window = makeWindow(title: "GateGlance Ayarları", content: SettingsView(settings: settings, loginItem: loginItem, model: vpn, ssh: ssh))
         settingsWindow = window
         present(window)
     }
@@ -62,6 +100,9 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
         guard let window = notification.object as? NSWindow else { return }
         // Pencere kapanınca şifre alanı boşaltılır.
         if let editor = editors.removeValue(forKey: ObjectIdentifier(window)) {
+            editor.model.clearSecrets()
+        }
+        if let editor = serverEditors.removeValue(forKey: ObjectIdentifier(window)) {
             editor.model.clearSecrets()
         }
         if window === settingsWindow { settingsWindow = nil }

@@ -259,3 +259,13 @@ enum FingerprintFormat {
             .joined(separator: "\n")
     }
 }
+
+extension FingerprintFormat {
+    /// "SHA256:..." izini satırlara böler (sabit genişlikli yazıyla dar sütuna sığsın diye).
+    static func ssh(_ value: String, perLine: Int) -> String {
+        let chars = Array(value)
+        return stride(from: 0, to: chars.count, by: perLine)
+            .map { String(chars[$0..<min($0 + perLine, chars.count)]) }
+            .joined(separator: "\n")
+    }
+}

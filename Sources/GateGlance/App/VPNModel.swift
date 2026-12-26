@@ -27,6 +27,10 @@ final class VPNModel: ObservableObject {
     /// Süre metni için saat; dakika değişince güncellenir (her saniye değil).
     @Published private(set) var now = Date()
 
+    /// Uygulamanın sürümünü yardımcıya tanıtan istemci; nil ise kartta "Sürümü onayla" gösterilmez.
+    var registrar: HelperRegistering?
+    @Published private(set) var registration: VersionRegistration = .idle
+
     /// nil: yeni profil.
     var openEditor: (UUID?) -> Void = { _ in }
     var onConnected: () -> Void = {}
@@ -65,9 +69,12 @@ final class VPNModel: ObservableObject {
     init(
         service: VPNService, entries: [ProfileEntry], status: TunnelStatus, noResponse: Bool = false,
         helperInfo: HelperInfo? = nil, helperInstalled: Bool? = nil,
-        traffic: TrafficReading? = nil, now: Date = Date(), lastUsedID: UUID? = nil
+        traffic: TrafficReading? = nil, now: Date = Date(), lastUsedID: UUID? = nil,
+        registrar: HelperRegistering? = nil, registration: VersionRegistration = .idle
     ) {
         self.service = service
+        self.registrar = registrar
+        self.registration = registration
         self.helperInfo = helperInfo
         self.helperInstalledOverride = helperInstalled
         self.probe = { _ in true }
@@ -127,7 +134,8 @@ final class VPNModel: ObservableObject {
 
     var cardText: CardText {
         CardPresentation.text(
-            status: status, noResponse: noResponse, hasProfiles: !entries.isEmpty, hasPassword: cardEntry?.hasPassword ?? false
+            status: status, noResponse: noResponse, hasProfiles: !entries.isEmpty, hasPassword: cardEntry?.hasPassword ?? false,
+            helperInstalled: isHelperInstalled
         )
     }
 
@@ -222,6 +230,29 @@ final class VPNModel: ObservableObject {
                 notice = .service(.helperUnavailable)
             }
         }
+    }
+
+    /// Yardımcı kurulu ama bağlantıyı reddediyor ya da çalışmıyor: sürümü onaylatma seçeneği sunulur.
+    var canRegisterVersion: Bool { registrar != nil && isHelperInstalled }
+
+    /// Uygulamanın bu sürümünü yardımcıya tanıttırır (sistem onayı istenir), sonra bağlantıyı yeniden dener.
+    func registerVersion() {
+        guard let registrar, registration != .working else { return }
+        registration = .working
+        Task {
+            do {
+                try await registrar.register()
+                registration = .idle
+                retryHelper()
+            } catch {
+                registration = .failed(Self.registrationFailureText(error))
+            }
+        }
+    }
+
+    static func registrationFailureText(_ error: Error) -> String {
+        guard let error = error as? VPNServiceError else { return "Sürüm onaylanamadı." }
+        return "Sürüm onaylanamadı. " + error.message
     }
 
     func confirmSwitch() {

@@ -3,14 +3,16 @@ import SwiftUI
 
 struct PanelActions {
     var editProfile: (UUID?) -> Void = { _ in }
+    var editServer: (UUID?) -> Void = { _ in }
     var openSettings: () -> Void = {}
     var quit: () -> Void = {}
 }
 
 /// Menü çubuğu simgesine tıklayınca açılan panel: durum kartı, "Diğer VPN'ler" grubu, alt satır.
-/// 2a ile "Sunucular" grubu `PanelGroup` olarak profil grubunun altına eklenir.
+/// "Sunucular" grubu profil grubunun altındadır.
 struct PanelView: View {
     @ObservedObject var model: VPNModel
+    @ObservedObject var ssh: SSHModel
     var actions: PanelActions
 
     var body: some View {
@@ -18,6 +20,7 @@ struct PanelView: View {
             VStack(alignment: .leading, spacing: Metrics.sectionSpacing) {
                 StatusCard(model: model, actions: actions)
                 if !model.entries.isEmpty { profileGroup }
+                serverGroup
             }
             .padding(Metrics.outerPadding)
 
@@ -53,6 +56,18 @@ struct PanelView: View {
         }
     }
 
+    // MARK: Sunucular
+
+    private var serverGroup: some View {
+        PanelGroup(
+            title: "Sunucular",
+            addLabel: "Sunucu ekle",
+            onAdd: { actions.editServer(nil) }
+        ) {
+            ServerGroupContent(ssh: ssh, vpn: model, edit: { actions.editServer($0) })
+        }
+    }
+
     // MARK: Alt satır
 
     private var footer: some View {
@@ -60,7 +75,7 @@ struct PanelView: View {
             Text("GateGlance \(AppInfo.version)")
                 .font(.system(size: 12))
                 .foregroundStyle(Color.secondaryText)
-            if model.isSimulated { SimulatedBadge() }
+            if model.isSimulated || ssh.isSimulated { SimulatedBadge() }
             Spacer(minLength: 8)
             IconButton(systemName: "gearshape", label: "Ayarlar", help: "Ayarlar (⌘,)", action: actions.openSettings)
                 .keyboardShortcut(",")

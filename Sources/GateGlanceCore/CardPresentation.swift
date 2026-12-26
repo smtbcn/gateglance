@@ -20,7 +20,16 @@ public enum CardPresentation {
         return entries.first
     }
 
-    public static func text(status: TunnelStatus, noResponse: Bool, hasProfiles: Bool, hasPassword: Bool) -> CardText {
+    /// `helperInstalled`: yardımcının dosyaları yerinde. Bu durumda "yardımcı kurulu değil" doğru olmaz.
+    public static func text(
+        status: TunnelStatus, noResponse: Bool, hasProfiles: Bool, hasPassword: Bool, helperInstalled: Bool = false
+    ) -> CardText {
+        // Yardımcıya ulaşılamıyorsa profil listesi de okunamaz; "profil yok" demek yanlış olur.
+        if case .failed(.helperMissing) = status.state {
+            return helperInstalled
+                ? CardText(title: "Yardımcıya bağlanılamadı", detail: SSHPresentation.helperUnreachableDetail)
+                : TunnelFailure.helperMissing.cardText
+        }
         guard hasProfiles else {
             return CardText(title: "VPN profili yok", detail: "Bir profil ekleyin; sonra buradaki anahtarla bağlanırsınız.")
         }

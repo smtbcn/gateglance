@@ -67,6 +67,7 @@ enum StatusIcon {
 @MainActor
 final class MenuBarController: NSObject, NSPopoverDelegate {
     private let model: VPNModel
+    private let ssh: SSHModel
     private let statusItem: NSStatusItem
     private let popover = NSPopover()
     private var cancellables = Set<AnyCancellable>()
@@ -84,8 +85,9 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 
     private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
-    init(model: VPNModel) {
+    init(model: VPNModel, ssh: SSHModel) {
         self.model = model
+        self.ssh = ssh
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
 
@@ -100,6 +102,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             button.imagePosition = .imageOnly
         }
 
+        // Simge yalnız VPN durumuna bakar; sunucu listesi değişince yeniden çizilmez.
         model.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.refresh() }
@@ -171,10 +174,14 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 
     func showPopover() {
         guard let button = statusItem.button, !popover.isShown else { return }
-        let view = PanelView(model: model, actions: PanelActions(
+        let view = PanelView(model: model, ssh: ssh, actions: PanelActions(
             editProfile: { [weak self] id in
                 self?.closePopover()
                 self?.actions.editProfile(id)
+            },
+            editServer: { [weak self] id in
+                self?.closePopover()
+                self?.actions.editServer(id)
             },
             openSettings: { [weak self] in
                 self?.closePopover()
@@ -188,6 +195,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         NSApp.activate()
         model.setPanelVisible(true)
+        ssh.setPanelVisible(true)
         onVisibilityChange?(true)
     }
 
@@ -203,6 +211,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         model.pendingForceClose = false
         model.pendingSwitch = nil
         model.setPanelVisible(false)
+        ssh.setPanelVisible(false)
         onVisibilityChange?(false)
     }
 }

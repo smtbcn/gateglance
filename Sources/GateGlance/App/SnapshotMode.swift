@@ -2,16 +2,19 @@ import AppKit
 import SwiftUI
 import GateGlanceCore
 
-/// `GateGlance --snapshot <dizin>`: panel, profil penceresi, ayarlar ve menü çubuğu simgelerini
+/// `GateGlance --snapshot <dizin>`: panel, profil ve sunucu pencereleri, ayarlar ve menü çubuğu simgelerini
 /// açık ve koyu temada PNG olarak yazar. Sahte hizmet kullanılır; bildirim izni istenmez.
 /// Not: sistem malzemeleri (blur) ekran dışında çizilemediği için arka planlar düz renkle taklit edilir.
 @MainActor
 enum SnapshotMode {
     private static let digestOld = "0fa1c9d2" + "7b3e4410" + "5c6d8e9f" + "a0b1c2d3" + "e4f50617" + "28394a5b" + "6c7d8e9f" + "00112233"
     private static let digestNew = FakeVPNService.changedCertificate
-    private static let sampleNow = Date()
-    private static let sampleSince = sampleNow.addingTimeInterval(-(83 * 60 + 20))
-    private static let sampleTraffic = TrafficReading(received: 139_217_728, sent: 14_900_000)
+    static let sampleNow = Date()
+    static let sampleSince = sampleNow.addingTimeInterval(-(83 * 60 + 20))
+    static let sampleTraffic = TrafficReading(received: 139_217_728, sent: 14_900_000)
+
+    /// Görüntü üretimindeki beklenti ihlalleri; doluysa süreç hata koduyla biter.
+    static var failures: [String] = []
 
     private struct PanelCase {
         var name: String
@@ -25,6 +28,8 @@ enum SnapshotMode {
         var traffic: TrafficReading?
         var notice: CardNotice?
         var simulated = true
+        /// nil: iki örnek sunucu.
+        var servers: [SSHServerEntry]?
     }
 
     static func run(directory: String) {
@@ -51,7 +56,7 @@ enum SnapshotMode {
         let cases: [PanelCase] = [
             PanelCase(name: "kapali", entries: three, status: { _ in .off }),
             PanelCase(name: "tek-profil", entries: sampleEntries(count: 1), status: { _ in .off }),
-            PanelCase(name: "bos", entries: [], status: { _ in .off }),
+            PanelCase(name: "bos", entries: [], status: { _ in .off }, servers: []),
             PanelCase(name: "sifre-yok", entries: [three[2], three[0]], status: { _ in .off }),
             PanelCase(name: "aciliyor", entries: three, status: { TunnelStatus(state: .connecting, profileID: $0) }),
             PanelCase(name: "acik", entries: three, status: on, traffic: sampleTraffic),
@@ -91,8 +96,9 @@ enum SnapshotMode {
                 model.pendingTrust = item.pendingTrust
                 model.pendingForceClose = item.pendingForceClose
                 if let index = item.pendingSwitchIndex { model.pendingSwitch = item.entries[index].id }
+                let ssh = sshModel(item.servers ?? PreviewSSHSamples.entries(), simulated: item.simulated)
                 write(
-                    PanelView(model: model, actions: PanelActions()).background(background),
+                    PanelView(model: model, ssh: ssh, actions: PanelActions()).background(background),
                     appearance: appearance,
                     to: outputURL.appendingPathComponent("panel-\(item.name)-\(suffix).png")
                 )
@@ -128,22 +134,33 @@ enum SnapshotMode {
             write(ProfileEditorView(model: denied).background(background), appearance: appearance,
                   to: outputURL.appendingPathComponent("profil-onay-reddedildi-\(suffix).png"))
 
-            write(SettingsView(settings: settings, loginItem: loginItem, model: vpn).background(background), appearance: appearance,
+            let plainSSH = sshModel([], connector: .notInstalled)
+            write(SettingsView(settings: settings, loginItem: loginItem, model: vpn, ssh: plainSSH).background(background), appearance: appearance,
                   to: outputURL.appendingPathComponent("ayarlar-\(suffix).png"))
             let installed = VPNModel(service: service, entries: two, status: .off, helperInfo: HelperInfo(vaultKey: .secureEnclave), helperInstalled: true)
-            write(SettingsView(settings: settings, loginItem: loginItem, model: installed).background(background), appearance: appearance,
+            write(SettingsView(settings: settings, loginItem: loginItem, model: installed, ssh: plainSSH).background(background), appearance: appearance,
                   to: outputURL.appendingPathComponent("ayarlar-yardimci-\(suffix).png"))
 
             let fileKey = VPNModel(service: service, entries: two, status: .off, helperInfo: HelperInfo(vaultKey: .file), helperInstalled: true)
-            write(SettingsView(settings: settings, loginItem: loginItem, model: fileKey).background(background), appearance: appearance,
+            write(SettingsView(settings: settings, loginItem: loginItem, model: fileKey, ssh: plainSSH).background(background), appearance: appearance,
                   to: outputURL.appendingPathComponent("ayarlar-anahtar-dosyada-\(suffix).png"))
 
             writeMenuBar(appearance: appearance, dark: dark, to: outputURL.appendingPathComponent("menubar-\(suffix).png"))
+
+            writeSSHSnapshots(
+                directory: outputURL, suffix: suffix, appearance: appearance, background: background,
+                settings: settings, loginItem: loginItem
+            )
         }
 
+        verifyEditorSizing()
         verifyStatusItem()
         verifyMeter()
         print("Anlık görüntüler yazıldı: \(outputURL.path)")
+        if !failures.isEmpty {
+            for failure in failures { print("HATA: \(failure)") }
+            exit(1)
+        }
     }
 
     /// Anahtar pencere olabilen, ekran dışı çizim penceresi.
@@ -152,7 +169,7 @@ enum SnapshotMode {
     }
 
     /// Gerçek (sahte olmayan) hizmet görünümünü çizmek için: hiçbir şey yapmaz.
-    private struct RealStub: VPNService {
+    struct RealStub: VPNService {
         var isSimulated: Bool { false }
         func profiles() async throws -> [ProfileEntry] { [] }
         func save(_ profile: VPNProfile, newPassword: Secret?) async throws {}
@@ -164,7 +181,7 @@ enum SnapshotMode {
 
     // MARK: Örnek veri
 
-    private static func sampleEntries(count: Int) -> [ProfileEntry] {
+    static func sampleEntries(count: Int) -> [ProfileEntry] {
         let all = [
             ProfileEntry(profile: VPNProfile(name: "Ofis VPN", host: "vpn.example.com", username: "deneme"), hasPassword: true),
             ProfileEntry(profile: VPNProfile(name: "Yedek VPN", host: "yedek.example.com", username: "deneme"), hasPassword: true),
@@ -175,7 +192,7 @@ enum SnapshotMode {
 
     // MARK: Çizim
 
-    private static func write<V: View>(_ view: V, appearance: NSAppearance, to url: URL) {
+    static func write<V: View>(_ view: V, appearance: NSAppearance, to url: URL) {
         let hosting = NSHostingView(rootView: view.environment(\.controlActiveState, .key))
         var size = hosting.fittingSize
         hosting.frame = NSRect(origin: .zero, size: size)
@@ -298,7 +315,7 @@ enum SnapshotMode {
     private static func verifyStatusItem() {
         let service = FakeVPNService(scenario: .success, timings: .zero)
         let model = VPNModel(service: service, entries: sampleEntries(count: 2), status: .off)
-        let controller = MenuBarController(model: model)
+        let controller = MenuBarController(model: model, ssh: sshModel(PreviewSSHSamples.entries()))
         defer { controller.remove() }
         settle()
         guard let window = controller.button?.window else {

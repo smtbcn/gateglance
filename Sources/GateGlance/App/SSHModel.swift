@@ -1,0 +1,221 @@
+import Combine
+import Foundation
+import GateGlanceCore
+
+/// Sunucular grubunun, sunucu penceresinin ve "Terminal bağlantısı" ayarının tek gerçek kaynağı.
+/// `loginSecret` burada çağrılmaz: sırrı yalnız oturum katmanı ana bağlantıyı açarken ister.
+@MainActor
+final class SSHModel: ObservableObject {
+    let servers: SSHServerService
+    let sessions: SSHSessionService
+
+    @Published private(set) var entries: [SSHServerEntry] = []
+    @Published private(set) var states: [UUID: SSHSessionState] = [:]
+    /// Liste okunamadı (kısa Türkçe); başarılı okumada kalkar.
+    @Published private(set) var loadError: String?
+    /// Oturum hizmeti (soket, ana bağlantılar) başlatılamadı.
+    @Published private(set) var sessionError: String?
+    /// Satır işleminin hatası (kip, erişim). Panel kapanınca ya da satırda yeni işlem başlayınca kalkar.
+    @Published private(set) var rowNotices: [UUID: String] = [:]
+    /// Hizmetten yanıt bekleyen satırlar (sistem onayı penceresi açık olabilir).
+    @Published private(set) var busy: Set<UUID> = []
+    /// "Anahtarla atlanabilir" uyarısı gereken Şifreli sunucular.
+    @Published private(set) var bypassWarnings: Set<UUID> = []
+
+    @Published private(set) var connector: SSHConnectorStatus?
+    @Published private(set) var connectorBusy = false
+    @Published private(set) var connectorError: String?
+    /// Kur ya da kaldır için satır içi onay bekliyor.
+    @Published var connectorPending: ConnectorAction?
+
+    enum ConnectorAction: Equatable {
+        case install, remove
+    }
+
+    /// nil: yeni sunucu.
+    var openEditor: (UUID?) -> Void = { _ in }
+    /// `~/.ssh/config` içinde sunucunun adresine giren bir anahtar var mı. Gerçek denetimi (salt okuma) takan taraf verir;
+    /// dönen küme uyarılacak sunucuların kimlikleridir. Yoksa uyarı gösterilmez.
+    var bypassCheck: (@Sendable ([SSHServerEntry]) async -> Set<UUID>)?
+
+    private var streamTask: Task<Void, Never>?
+    private var started = false
+    private var reloadGeneration = 0
+
+    var isSimulated: Bool { servers.isSimulated }
+
+    init(servers: SSHServerService, sessions: SSHSessionService) {
+        self.servers = servers
+        self.sessions = sessions
+    }
+
+    /// Anlık görüntü için: hizmete bağlanmadan hazır durum.
+    init(
+        servers: SSHServerService, sessions: SSHSessionService, entries: [SSHServerEntry],
+        states: [UUID: SSHSessionState] = [:], connector: SSHConnectorStatus? = nil,
+        bypass: Set<UUID> = [], loadError: String? = nil, rowNotices: [UUID: String] = [:],
+        busy: Set<UUID> = [], connectorError: String? = nil, connectorPending: ConnectorAction? = nil,
+        sessionError: String? = nil
+    ) {
+        self.sessionError = sessionError
+        self.servers = servers
+        self.sessions = sessions
+        self.entries = entries
+        self.states = states
+        self.connector = connector
+        self.bypassWarnings = bypass
+        self.loadError = loadError
+        self.rowNotices = rowNotices
+        self.busy = busy
+        self.connectorError = connectorError
+        self.connectorPending = connectorPending
+    }
+
+    // MARK: Başlangıç
+
+    func start() {
+        guard !started else { return }
+        started = true
+        streamTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await sessions.start()
+            } catch {
+                sessionError = SSHPresentation.failureText(error, action: .start)
+            }
+            await reload()
+            await refreshConnector()
+            let stream = await sessions.stateUpdates()
+            for await next in stream { states = next }
+        }
+    }
+
+    func reload() async {
+        reloadGeneration += 1
+        let generation = reloadGeneration
+        do {
+            let loaded = try await servers.servers()
+            guard generation == reloadGeneration else { return }
+            entries = loaded
+            loadError = nil
+            // Silinen sunucunun eski uyarıları ve durumları kalmasın.
+            let ids = Set(loaded.map(\.id))
+            rowNotices = rowNotices.filter { ids.contains($0.key) }
+            await sessions.serversChanged(loaded)
+            if let check = bypassCheck {
+                let found = await check(loaded)
+                if generation == reloadGeneration { bypassWarnings = found.intersection(ids) }
+            }
+        } catch {
+            guard generation == reloadGeneration else { return }
+            loadError = SSHPresentation.failureText(error, action: .load)
+        }
+    }
+
+    func retryLoad() {
+        Task { await reload() }
+    }
+
+    // MARK: Türetilmiş
+
+    func entry(_ id: UUID?) -> SSHServerEntry? {
+        guard let id else { return nil }
+        return entries.first { $0.id == id }
+    }
+
+    /// Panel açılınca ve kapanınca çağrılır. Açılışta liste yenilenir (zamanlayıcı yok); kapanınca satır uyarıları atılır.
+    func setPanelVisible(_ visible: Bool) {
+        if visible {
+            Task { await reload() }
+        } else if !rowNotices.isEmpty {
+            rowNotices = [:]
+        }
+    }
+
+    func dismissNotice(_ id: UUID) {
+        rowNotices[id] = nil
+    }
+
+    // MARK: Satır eylemleri
+
+    func setMode(_ id: UUID, to mode: SSHMode) {
+        guard let entry = entry(id), entry.server.mode != mode, !busy.contains(id) else { return }
+        if mode == .passwordless, let blocker = SSHPresentation.passwordlessBlocker(entry) {
+            rowNotices[id] = blocker
+            return
+        }
+        perform(id, action: .setMode) { [servers] in try await servers.setMode(id: id, mode: mode) }
+    }
+
+    func setAccess(_ id: UUID, enabled: Bool) {
+        guard let entry = entry(id), entry.server.accessEnabled != enabled, !busy.contains(id) else { return }
+        perform(id, action: .setAccess) { [servers] in try await servers.setAccess(id: id, enabled: enabled) }
+    }
+
+    private func perform(_ id: UUID, action: SSHPresentation.Action, _ operation: @escaping @Sendable () async throws -> Void) {
+        rowNotices[id] = nil
+        busy.insert(id)
+        Task {
+            defer { busy.remove(id) }
+            do {
+                try await operation()
+            } catch {
+                rowNotices[id] = SSHPresentation.failureText(error, action: action)
+            }
+            await reload()
+        }
+    }
+
+    // MARK: Pencere eylemleri
+
+    /// Kayıt başarısızsa hatayı çağırana fırlatır (pencere türüne göre gösterir). Başarıda liste yenilenir.
+    func save(_ server: SSHServer, credentials: SSHCredentialChanges) async throws {
+        try await servers.saveServer(server, credentials: credentials)
+        await reload()
+    }
+
+    func delete(_ id: UUID) async throws {
+        try await servers.deleteServer(id: id)
+        await reload()
+    }
+
+    func scanHostKeys(host: String, port: Int) async throws -> [SSHHostKey] {
+        try await sessions.scanHostKeys(host: host, port: port)
+    }
+
+    // MARK: Terminal bağlantısı
+
+    func refreshConnector() async {
+        connector = await sessions.connectorStatus()
+    }
+
+    func requestConnector(_ action: ConnectorAction) {
+        guard !connectorBusy else { return }
+        connectorError = nil
+        connectorPending = action
+    }
+
+    func cancelConnector() {
+        connectorPending = nil
+    }
+
+    /// Onaydan sonra çağrılır; onay verilmeden hiçbir şey yazılmaz.
+    func confirmConnector() {
+        guard let action = connectorPending, !connectorBusy else { return }
+        connectorPending = nil
+        connectorBusy = true
+        connectorError = nil
+        Task {
+            defer { connectorBusy = false }
+            do {
+                switch action {
+                case .install: try await sessions.installConnector()
+                case .remove: try await sessions.removeConnector()
+                }
+            } catch {
+                connectorError = SSHPresentation.failureText(error, action: action == .install ? .installConnector : .removeConnector)
+            }
+            await refreshConnector()
+        }
+    }
+}
