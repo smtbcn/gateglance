@@ -19,6 +19,22 @@ final class Settings: ObservableObject {
     }
 }
 
+/// Panelde kartta gösterilecek son kullanılan profilin kimliği. Yalnız kimlik saklanır (ad, adres, şifre değil).
+struct LastProfileStore {
+    private static let key = "gateglance.lastProfile"
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+    }
+
+    var id: UUID? { defaults.string(forKey: Self.key).flatMap(UUID.init(uuidString:)) }
+
+    func save(_ id: UUID) {
+        defaults.set(id.uuidString, forKey: Self.key)
+    }
+}
+
 /// "Oturum açılınca başlat" (SMAppService). Varsayılan kapalı; hata kullanıcıya gösterilir.
 @MainActor
 final class LoginItem: ObservableObject {

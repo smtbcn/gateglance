@@ -33,7 +33,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 (VPNProfile(name: "Yedek VPN", host: "yedek.example.com", username: "deneme"), Secret("deneme")),
             ]
         }
-        model = VPNModel(service: AppDelegate.makeService(isTestMode: isTestMode, scenario: scenario, seed: seed))
+        model = VPNModel(
+            service: AppDelegate.makeService(isTestMode: isTestMode, scenario: scenario, seed: seed),
+            lastProfile: LastProfileStore(defaults: suite ?? .standard)
+        )
         super.init()
     }
 

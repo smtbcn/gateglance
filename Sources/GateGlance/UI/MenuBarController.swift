@@ -187,6 +187,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         popover.contentViewController = controller
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         NSApp.activate()
+        model.setPanelVisible(true)
         onVisibilityChange?(true)
     }
 
@@ -201,6 +202,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         model.pendingTrust = false
         model.pendingForceClose = false
         model.pendingSwitch = nil
+        model.setPanelVisible(false)
         onVisibilityChange?(false)
     }
 }

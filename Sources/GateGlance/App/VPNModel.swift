@@ -20,6 +20,12 @@ final class VPNModel: ObservableObject {
     @Published private(set) var noResponse = false
     /// Ayarlar için: kasa anahtarının türü (yardımcı yoksa nil).
     @Published private(set) var helperInfo: HelperInfo?
+    /// Kartta gösterilecek profil etkin değilken son kullanılan profilin kimliği.
+    @Published private(set) var lastUsedID: UUID?
+    /// Tünelin ppp arayüz sayaçları. Yalnız panel açıkken ve tünel açıkken ölçülür; okunamazsa nil.
+    @Published private(set) var traffic: TrafficReading?
+    /// Süre metni için saat; dakika değişince güncellenir (her saniye değil).
+    @Published private(set) var now = Date()
 
     /// nil: yeni profil.
     var openEditor: (UUID?) -> Void = { _ in }
@@ -31,29 +37,48 @@ final class VPNModel: ObservableObject {
     private var probeMonitor: ProbeMonitor?
     private var probingProfile: UUID?
     private let probe: @Sendable (String) async -> Bool
+    private let lastProfile: LastProfileStore?
+    private let interfaceReader: () -> [InterfaceRecord]
+    private var accumulator = TrafficAccumulator()
+    private var meterTask: Task<Void, Never>?
+    private var panelVisible = false
 
     var isSimulated: Bool { service.isSimulated }
     private var helperInstalledOverride: Bool?
     /// Gerçek yardımcıya bağlı mı (anlık görüntüde zorlanabilir).
     var isHelperInstalled: Bool { helperInstalledOverride ?? !service.isSimulated }
 
-    init(service: VPNService, probe: @escaping @Sendable (String) async -> Bool = { await TCPProbe.check(address: $0) }) {
+    init(
+        service: VPNService,
+        lastProfile: LastProfileStore? = nil,
+        interfaceReader: @escaping () -> [InterfaceRecord] = { SystemInterfaces.read() },
+        probe: @escaping @Sendable (String) async -> Bool = { await TCPProbe.check(address: $0) }
+    ) {
         self.service = service
         self.probe = probe
+        self.lastProfile = lastProfile
+        self.interfaceReader = interfaceReader
+        lastUsedID = lastProfile?.id
     }
 
     /// Anlık görüntü için: hizmete bağlanmadan hazır durum.
     init(
         service: VPNService, entries: [ProfileEntry], status: TunnelStatus, noResponse: Bool = false,
-        helperInfo: HelperInfo? = nil, helperInstalled: Bool? = nil
+        helperInfo: HelperInfo? = nil, helperInstalled: Bool? = nil,
+        traffic: TrafficReading? = nil, now: Date = Date(), lastUsedID: UUID? = nil
     ) {
         self.service = service
         self.helperInfo = helperInfo
         self.helperInstalledOverride = helperInstalled
         self.probe = { _ in true }
+        self.lastProfile = nil
+        self.interfaceReader = { [] }
         self.entries = entries
         self.status = status
         self.noResponse = noResponse
+        self.traffic = traffic
+        self.now = now
+        self.lastUsedID = lastUsedID
     }
 
     func loadHelperInfo() async {
@@ -91,6 +116,17 @@ final class VPNModel: ObservableObject {
     func state(for id: UUID) -> TunnelState {
         if status.state == .external { return .off }
         return status.profileID == id ? status.state : .off
+    }
+
+    /// Durum kartının gösterdiği profil.
+    var cardEntry: ProfileEntry? {
+        CardPresentation.subject(entries: entries, active: status.profileID, lastUsed: lastUsedID)
+    }
+
+    var cardText: CardText {
+        CardPresentation.text(
+            status: status, noResponse: noResponse, hasProfiles: !entries.isEmpty, hasPassword: cardEntry?.hasPassword ?? false
+        )
     }
 
     /// Menü çubuğu simgesinin erişilebilirlik etiketi ve araç ipucu.
@@ -136,6 +172,7 @@ final class VPNModel: ObservableObject {
 
     func connect(_ id: UUID) {
         notice = nil
+        remember(id)
         Task {
             do {
                 try await service.connect(id: id)
@@ -218,7 +255,9 @@ final class VPNModel: ObservableObject {
             pendingTrust = false
             pendingForceClose = false
         }
+        if let id = next.profileID, next.state != .external, next.state != .off { remember(id) }
         updateProbe()
+        updateMeter()
         if case .on = next.state, !previous.state.isOn { onConnected() }
         if previous.state.isOn, next.state == .dropped {
             onDropped(entry(next.profileID)?.profile.name ?? "VPN")
@@ -249,5 +288,57 @@ final class VPNModel: ObservableObject {
         })
         probeMonitor = monitor
         Task { await monitor.start(address: address) }
+    }
+
+    // MARK: Son kullanılan profil
+
+    private func remember(_ id: UUID) {
+        guard lastUsedID != id else { return }
+        lastUsedID = id
+        lastProfile?.save(id)
+    }
+
+    // MARK: Sayaçlar
+
+    /// Panel açılınca ve kapanınca çağrılır. Panel kapalıyken ölçüm yapılmaz, zamanlayıcı çalışmaz.
+    func setPanelVisible(_ visible: Bool) {
+        panelVisible = visible
+        if visible { now = Date() }
+        updateMeter()
+    }
+
+    private func updateMeter() {
+        guard panelVisible, status.state.isOn else {
+            meterTask?.cancel()
+            meterTask = nil
+            accumulator.reset()
+            if traffic != nil { traffic = nil }
+            return
+        }
+        guard meterTask == nil else { return }
+        sampleTraffic()
+        meterTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2), tolerance: .milliseconds(500))
+                if Task.isCancelled { return }
+                self?.sampleTraffic()
+            }
+        }
+    }
+
+    private func sampleTraffic() {
+        guard case .on(let since) = status.state else { return }
+        let current = Date()
+        let reading: TrafficReading?
+        if service.isSimulated {
+            reading = SimulatedTraffic.reading(since: since, now: current)
+        } else if let record = TunnelInterface.select(interfaceReader()) {
+            reading = accumulator.update(record)
+        } else {
+            accumulator.reset()
+            reading = nil
+        }
+        if traffic != reading { traffic = reading }
+        if TrafficFormat.duration(since: since, now: current) != TrafficFormat.duration(since: since, now: now) { now = current }
     }
 }

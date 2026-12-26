@@ -9,7 +9,9 @@ import GateGlanceCore
 enum SnapshotMode {
     private static let digestOld = "0fa1c9d2" + "7b3e4410" + "5c6d8e9f" + "a0b1c2d3" + "e4f50617" + "28394a5b" + "6c7d8e9f" + "00112233"
     private static let digestNew = FakeVPNService.changedCertificate
-    private static let sampleSince: Date = Calendar.current.date(bySettingHour: 9, minute: 41, second: 0, of: Date()) ?? Date()
+    private static let sampleNow = Date()
+    private static let sampleSince = sampleNow.addingTimeInterval(-(83 * 60 + 20))
+    private static let sampleTraffic = TrafficReading(received: 139_217_728, sent: 14_900_000)
 
     private struct PanelCase {
         var name: String
@@ -20,6 +22,9 @@ enum SnapshotMode {
         var pendingForceClose = false
         var noResponse = false
         var closeStuck = false
+        var traffic: TrafficReading?
+        var notice: String?
+        var simulated = true
     }
 
     static func run(directory: String) {
@@ -28,6 +33,9 @@ enum SnapshotMode {
 
         let application = NSApplication.shared
         application.setActivationPolicy(.accessory)
+        // Etkin uygulama gibi çizilsin (anahtar ve belirgin düğme renkleri).
+        application.activate()
+        settle()
 
         // Kullanıcının gerçek tercihlerine dokunmamak için ayrı bir UserDefaults alanı.
         let suiteName = "com.smtbcn.gateglance.snapshot"
@@ -39,20 +47,32 @@ enum SnapshotMode {
 
         let two = sampleEntries(count: 2)
         let three = sampleEntries(count: 3)
+        let on: (UUID?) -> TunnelStatus = { TunnelStatus(state: .on(since: sampleSince), profileID: $0) }
         let cases: [PanelCase] = [
             PanelCase(name: "kapali", entries: three, status: { _ in .off }),
+            PanelCase(name: "tek-profil", entries: sampleEntries(count: 1), status: { _ in .off }),
             PanelCase(name: "bos", entries: [], status: { _ in .off }),
-            PanelCase(name: "aciliyor", entries: two, status: { TunnelStatus(state: .connecting, profileID: $0) }),
-            PanelCase(name: "acik", entries: two, status: { TunnelStatus(state: .on(since: sampleSince), profileID: $0) }),
-            PanelCase(name: "gecis-onayi", entries: two, status: { TunnelStatus(state: .on(since: sampleSince), profileID: $0) }, pendingSwitchIndex: 1),
-            PanelCase(name: "yanit-yok", entries: two, status: { TunnelStatus(state: .on(since: sampleSince), profileID: $0) }, noResponse: true),
+            PanelCase(name: "sifre-yok", entries: [three[2], three[0]], status: { _ in .off }),
+            PanelCase(name: "aciliyor", entries: three, status: { TunnelStatus(state: .connecting, profileID: $0) }),
+            PanelCase(name: "acik", entries: three, status: on, traffic: sampleTraffic),
+            PanelCase(name: "acik-az-once", entries: two, status: { TunnelStatus(state: .on(since: sampleNow.addingTimeInterval(-20)), profileID: $0) },
+                      traffic: TrafficReading(received: 2_300, sent: 900)),
+            PanelCase(name: "acik-sayac-yok", entries: two, status: on),
+            PanelCase(name: "gecis-onayi", entries: three, status: on, pendingSwitchIndex: 1, traffic: sampleTraffic),
+            PanelCase(name: "yanit-yok", entries: two, status: on, noResponse: true, traffic: sampleTraffic),
+            PanelCase(name: "kapaniyor", entries: two, status: { TunnelStatus(state: .disconnecting, profileID: $0) }),
             PanelCase(name: "kapanmadi", entries: two, status: { TunnelStatus(state: .disconnecting, profileID: $0, closeStuck: true) }, closeStuck: true),
             PanelCase(name: "zorla-kapat-onay", entries: two, status: { TunnelStatus(state: .disconnecting, profileID: $0, closeStuck: true) }, pendingForceClose: true, closeStuck: true),
-            PanelCase(name: "koptu", entries: two, status: { TunnelStatus(state: .dropped, profileID: $0) }),
-            PanelCase(name: "yanlis-sifre", entries: two, status: { TunnelStatus(state: .failed(.wrongPassword), profileID: $0) }),
+            PanelCase(name: "koptu", entries: three, status: { TunnelStatus(state: .dropped, profileID: $0) }),
+            PanelCase(name: "yanlis-sifre", entries: three, status: { TunnelStatus(state: .failed(.wrongPassword), profileID: $0) }),
+            PanelCase(name: "ulasilamadi", entries: two, status: { TunnelStatus(state: .failed(.unreachable), profileID: $0) }),
+            PanelCase(name: "kod-isteniyor", entries: two, status: { TunnelStatus(state: .failed(.otpRequired), profileID: $0) }),
             PanelCase(name: "sertifika", entries: two, status: { TunnelStatus(state: .failed(.certificateChanged(old: [digestOld], new: digestNew)), profileID: $0) }),
             PanelCase(name: "sertifika-onay", entries: two, status: { TunnelStatus(state: .failed(.certificateChanged(old: [digestOld], new: digestNew)), profileID: $0) }, pendingTrust: true),
+            PanelCase(name: "sertifika-yeni-yok", entries: two, status: { TunnelStatus(state: .failed(.certificateChanged(old: [digestOld], new: nil)), profileID: $0) }),
             PanelCase(name: "disaridan", entries: two, status: { _ in TunnelStatus(state: .external, profileID: nil) }),
+            PanelCase(name: "yardimci-yok", entries: two, status: { _ in .off }, notice: VPNServiceError.helperUnavailable.message),
+            PanelCase(name: "gercek-kip", entries: two, status: on, traffic: sampleTraffic, simulated: false),
         ]
 
         for (suffix, name) in [("acik", NSAppearance.Name.aqua), ("koyu", NSAppearance.Name.darkAqua)] {
@@ -61,7 +81,12 @@ enum SnapshotMode {
             let background = Color(nsColor: .windowBackgroundColor)
 
             for item in cases {
-                let model = VPNModel(service: service, entries: item.entries, status: item.status(item.entries.first?.id), noResponse: item.noResponse)
+                let model = VPNModel(
+                    service: item.simulated ? service : RealStub(), entries: item.entries,
+                    status: item.status(item.entries.first?.id), noResponse: item.noResponse,
+                    traffic: item.traffic, now: sampleNow
+                )
+                model.notice = item.notice
                 model.pendingTrust = item.pendingTrust
                 model.pendingForceClose = item.pendingForceClose
                 if let index = item.pendingSwitchIndex { model.pendingSwitch = item.entries[index].id }
@@ -91,6 +116,12 @@ enum SnapshotMode {
             write(ProfileEditorView(model: existing).background(background), appearance: appearance,
                   to: outputURL.appendingPathComponent("profil-kayitli-\(suffix).png"))
 
+            var advancedProfile = two[0]
+            advancedProfile.profile.realm = "kurumsal"
+            advancedProfile.profile.probeAddress = "10.0.0.1:443"
+            write(ProfileEditorView(model: ProfileEditorModel(vpn: vpn, entry: advancedProfile)).background(background), appearance: appearance,
+                  to: outputURL.appendingPathComponent("profil-gelismis-\(suffix).png"))
+
             let denied = ProfileEditorModel(vpn: vpn, entry: two[0])
             denied.formError = ProfileChangePolicy.deniedMessage
             write(ProfileEditorView(model: denied).background(background), appearance: appearance,
@@ -106,7 +137,24 @@ enum SnapshotMode {
         }
 
         verifyStatusItem()
+        verifyMeter()
         print("Anlık görüntüler yazıldı: \(outputURL.path)")
+    }
+
+    /// Anahtar pencere olabilen, ekran dışı çizim penceresi.
+    private final class SnapshotWindow: NSWindow {
+        override var canBecomeKey: Bool { true }
+    }
+
+    /// Gerçek (sahte olmayan) hizmet görünümünü çizmek için: hiçbir şey yapmaz.
+    private struct RealStub: VPNService {
+        var isSimulated: Bool { false }
+        func profiles() async throws -> [ProfileEntry] { [] }
+        func save(_ profile: VPNProfile, newPassword: Secret?) async throws {}
+        func delete(id: UUID) async throws {}
+        func connect(id: UUID) async throws {}
+        func disconnect() async {}
+        func statusUpdates() async -> AsyncStream<TunnelStatus> { AsyncStream { $0.finish() } }
     }
 
     // MARK: Örnek veri
@@ -123,15 +171,26 @@ enum SnapshotMode {
     // MARK: Çizim
 
     private static func write<V: View>(_ view: V, appearance: NSAppearance, to url: URL) {
-        let hosting = NSHostingView(rootView: view)
-        let size = hosting.fittingSize
+        let hosting = NSHostingView(rootView: view.environment(\.controlActiveState, .key))
+        var size = hosting.fittingSize
         hosting.frame = NSRect(origin: .zero, size: size)
-        let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -20_000, y: -20_000), size: size),
-                              styleMask: [.borderless], backing: .buffered, defer: false)
+        let window = SnapshotWindow(contentRect: NSRect(origin: NSPoint(x: -20_000, y: -20_000), size: size),
+                                    styleMask: [.borderless], backing: .buffered, defer: false)
         window.appearance = appearance
         window.contentView = hosting
-        window.orderBack(nil)
+        // Etkin pencere gibi çizilsin; pencere ekran dışındadır.
+        window.makeKeyAndOrderFront(nil)
         settle()
+        // İlk ölçüm yerleşimden önce yapıldığı için içerik büyüyebilir: boyutu yerleşimden sonra yeniden al.
+        for _ in 0..<3 {
+            hosting.layoutSubtreeIfNeeded()
+            let measured = hosting.fittingSize
+            if abs(measured.width - size.width) < 0.5, abs(measured.height - size.height) < 0.5 { break }
+            size = measured
+            window.setContentSize(size)
+            hosting.frame = NSRect(origin: .zero, size: size)
+            settle()
+        }
         hosting.layoutSubtreeIfNeeded()
         savePNG(of: hosting, to: url)
         window.orderOut(nil)
@@ -204,6 +263,28 @@ enum SnapshotMode {
 
     private static func settle() {
         RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+    }
+
+    // MARK: Sayaç denetimi
+
+    /// Sahte hizmetle bağlanıp paneli açar: sayaç yalnız panel açıkken akar, kapanınca durur.
+    private static func verifyMeter() {
+        let profile = VPNProfile(name: "Deneme", host: "vpn.example.com", username: "deneme")
+        let service = FakeVPNService(scenario: .success, timings: .zero, seed: [(profile, Secret("deneme"))])
+        let model = VPNModel(service: service)
+        model.start()
+        settle()
+        model.connect(profile.id)
+        settle()
+        print("Sayaç: panel kapalı, bağlı=\(model.status.state.isOn) sayaç=\(model.traffic == nil ? "yok" : "var")")
+        model.setPanelVisible(true)
+        let first = model.traffic
+        RunLoop.main.run(until: Date().addingTimeInterval(4.5))
+        let second = model.traffic
+        print("Sayaç: panel açık, ilk=\(first?.received ?? 0) 4,5 sn sonra=\(second?.received ?? 0) artış=\((second?.received ?? 0) > (first?.received ?? 0))")
+        model.setPanelVisible(false)
+        RunLoop.main.run(until: Date().addingTimeInterval(2.5))
+        print("Sayaç: panel kapandı, sayaç=\(model.traffic == nil ? "yok" : "var")")
     }
 
     // MARK: Gerçek pencere denetimi

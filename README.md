@@ -10,8 +10,8 @@ durumu simgenin şeklinden ve renginden gösterir. Arayüz Türkçedir. Dış ba
 
 Yetkili yardımcı (`gateglance-helper`) yazıldı ve test edildi: şifreli kasa, openfortivpn süreç
 denetimi, XPC arayüzü, istemci denetimi. **Kurulumu henüz yok** (kurulum betiği bir sonraki
-aşamada gelecek). Yardımcı kurulu değilken uygulama bellekte çalışan sahte hizmetle açılır; panelde
-"Deneme kipi" satırı görünür, hiçbir süreç başlatılmaz, ağa dokunulmaz, diske profil ya da şifre
+aşamada gelecek). Yardımcı kurulu değilken uygulama bellekte çalışan sahte hizmetle açılır; panelin
+alt satırında "Deneme kipi" rozeti görünür, hiçbir süreç başlatılmaz, ağa dokunulmaz, diske profil ya da şifre
 yazılmaz. Yardımcı kurulunca uygulama otomatik olarak ona bağlanır.
 
 ## Ne yapar
@@ -20,7 +20,28 @@ yazılmaz. Yardımcı kurulunca uygulama otomatik olarak ona bağlanır.
   hem renkle hem şekille ayırır. Hareketi Azalt açıksa simge yanıp sönmez.
 - Simgeye sol ya da sağ tık (Ctrl+tık, klavye ve VoiceOver dahil) paneli açar ya da kapatır.
   VPN panelde profilin anahtarıyla açılıp kapanır.
-- Panel: profil listesi, durum, hata ve uyarı kutusu. Adres ve kullanıcı adı panelde gösterilmez.
+- Panel yukarıdan aşağıya şöyle kurulur:
+  - **Durum kartı:** 40 pt simge karesi (kalkan, durum renginde), durum başlığı ("Bağlı", "Bağlanıyor…",
+    "Bağlı değil", "Koptu", "Şifre kabul edilmedi" gibi), altında profil adı, sağda anahtar. Kartta etkin
+    profil görünür; yoksa son kullanılan (yalnız kimliği saklanır), o da yoksa ilk profil.
+  - **Süre, İndirilen, Yüklenen:** bağlıyken kartta üç sütun. Süre dakika çözünürlüğündedir (ilk dakika
+    "az önce"). Sayaçlar yalnız GateGlance'in kendi tünelinin ppp arayüzünden okunur (`getifaddrs`, kök
+    gerekmez) ve yalnız panel açıkken 2 saniyede bir yenilenir; panel kapalıyken ölçüm yapılmaz. Tek bir
+    açık ppp arayüzü yoksa (hiç ya da birden çok) İndirilen ve Yüklenen sütunları gizlenir. Deneme kipinde
+    sahte değer gösterilir. Çekirdek sayaçları 32 bittir; sarma payı toplanır, ama panel kapalıyken 4 GB'tan
+    fazla trafik geçerse sayı eksik kalabilir.
+  - **Sorun aynı kartta:** başlık durumu söyler, altında tek cümle, bir ana düğme ve "Gizle". Sertifika
+    karşılaştırması, zorla kapatma onayı ve profil geçiş onayı da kartın içinde açılır.
+  - **Diğer VPN'ler:** başlığın sağında + düğmesi; satırlar ince ayraçlı tek yuvarlatılmış grupta
+    (simge, ad, anahtar). Satıra tıklamak ya da klavyeyle seçmek profili düzenler; kalem üzerine gelince
+    ve klavye odağında görünür. Adres ve kullanıcı adı panelde gösterilmez. "Sunucular" grubu SSH
+    aşamasında aynı `PanelGroup` bileşeniyle eklenecek.
+  - **Alt satır:** solda sürüm (ve varsa "Deneme kipi" rozeti), sağda Ayarlar ve Çık simge düğmeleri.
+- Profil ve ayar pencereleri aynı gruplu düzendedir; profil penceresinde realm ve denetim adresi
+  "Gelişmiş" başlığı altındadır (hata varsa kendiliğinden açılır).
+- Tasarım: SF yazı tipi, sistem renkleri, gradyan ve gölge yok. Tıklanan alanlar en az 24 pt, simge
+  düğmelerinde erişilebilirlik etiketi ve ipucu var. Metin kontrastı ≥4,5:1 hedeflenir (ikincil metin ve
+  belirgin düğme zemini bunun için ayarlıdır). Hareketi Azalt açıksa geçiş animasyonu yoktur.
 - Yanlış şifrede ve sertifika değişiminde kendiliğinden yeniden denemez. Sertifika değişince eski ve
   yeni parmak izi yan yana gösterilir; yeni sertifikaya yalnız onayınızla güvenilir.
 - Bağlantı koptuğunda macOS bildirimi gösterir ve kendiliğinden yeniden bağlanmaz.
@@ -52,7 +73,7 @@ Deneme için ortam değişkenleri:
 | `GATEGLANCE_FAKE_SCENARIO` | Sahte hizmetin senaryosu: `success`, `wrongPassword`, `certificateChanged`, `dropsAfter`, `slowDisconnect`, `stuckDisconnect`, `external`. İki örnek profil yükler, bildirim izni istenmez. |
 
 ```sh
-dist/GateGlance.app/Contents/MacOS/GateGlance --snapshot <dizin>   # panel, pencereler ve simgeler PNG (açık/koyu)
+dist/GateGlance.app/Contents/MacOS/GateGlance --snapshot <dizin>   # panelin bütün durumları, pencereler ve simgeler PNG (açık/koyu)
 ```
 
 ## Yapı

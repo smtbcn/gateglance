@@ -93,63 +93,71 @@ final class ProfileEditorModel: ObservableObject {
 
 struct ProfileEditorView: View {
     @ObservedObject var model: ProfileEditorModel
+    @State private var advancedOpen: Bool
+
+    init(model: ProfileEditorModel) {
+        self.model = model
+        let draft = model.draft
+        let hasAdvanced = !draft.realm.isEmpty || !draft.probeAddress.isEmpty
+        let hasAdvancedError = model.errors[.realm] != nil || model.errors[.probeAddress] != nil
+        _advancedOpen = State(initialValue: hasAdvanced || hasAdvancedError)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: Metrics.sectionSpacing + 4) {
             if let formError = model.formError {
                 NoticeBox(kind: .error, text: formError)
             }
 
-            field("Ad", error: model.errors[.name]) {
-                TextField("", text: bind(\.name, .name), prompt: Text("Ofis VPN"))
-                    .accessibilityLabel("Ad")
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .top, spacing: 10) {
-                    field("Adres", error: nil) {
-                        TextField("", text: bind(\.host, .host), prompt: Text("vpn.example.com"))
-                            .accessibilityLabel("Adres")
-                    }
-                    field("Port", error: nil) {
-                        TextField("", text: bind(\.port, .port), prompt: Text("443"))
-                            .accessibilityLabel("Port")
-                    }
-                    .frame(width: 80)
+            PanelGroup(title: "Bağlantı") {
+                FormRow(label: "Ad", error: model.errors[.name]) {
+                    TextField("", text: bind(\.name, .name), prompt: Text("Ofis VPN"))
+                        .accessibilityLabel("Ad")
                 }
-                // Hata iletileri iki alanın altında, tam genişlikte.
-                errorLine(model.errors[.host])
-                errorLine(model.errors[.port])
+                RowDivider()
+                FormRow(label: "Adres", error: model.errors[.host]) {
+                    TextField("", text: bind(\.host, .host), prompt: Text("vpn.example.com"))
+                        .accessibilityLabel("Adres")
+                }
+                RowDivider()
+                FormRow(label: "Port", error: model.errors[.port]) {
+                    TextField("", text: bind(\.port, .port), prompt: Text("443"))
+                        .accessibilityLabel("Port")
+                }
+                RowDivider()
+                FormRow(label: "Kullanıcı adı", error: model.errors[.username]) {
+                    TextField("", text: bind(\.username, .username), prompt: Text("deneme"))
+                        .accessibilityLabel("Kullanıcı adı")
+                }
+                RowDivider()
+                FormRow(label: "Şifre", error: model.errors[.password],
+                        helper: model.hasStoredPassword ? "Kayıtlı şifre gösterilmez." : nil) {
+                    SecureField("", text: Binding(
+                        get: { model.password },
+                        set: { model.password = $0; model.clearError(.password) }
+                    ), prompt: Text(model.hasStoredPassword ? "Kayıtlı, değiştirmek için yazın" : "Şifre"))
+                        .accessibilityLabel("Şifre")
+                }
             }
 
-            field("Kullanıcı adı", error: model.errors[.username]) {
-                TextField("", text: bind(\.username, .username), prompt: Text("deneme"))
-                    .accessibilityLabel("Kullanıcı adı")
+            PanelGroup(title: "Sertifika (isteğe bağlı)") {
+                FormRow(label: "Sertifika parmak izi", error: model.errors[.trustedCerts],
+                        helper: "Her satıra bir parmak izi. İki nokta ve boşluklu yapıştırma kabul edilir.", stacked: true) {
+                    TextField("", text: bind(\.trustedCerts, .trustedCerts), prompt: Text("64 haneli onaltılık değer"), axis: .vertical)
+                        .lineLimit(2...4)
+                        .font(.system(.callout, design: .monospaced))
+                        .accessibilityLabel("Sertifika parmak izi")
+                }
             }
 
-            field("Şifre", error: model.errors[.password],
-                  helper: model.hasStoredPassword ? "Kayıtlı şifre gösterilmez." : nil) {
-                SecureField("", text: Binding(
-                    get: { model.password },
-                    set: { model.password = $0; model.clearError(.password) }
-                ), prompt: Text(model.hasStoredPassword ? "Kayıtlı, değiştirmek için yazın" : "Şifre"))
-                    .accessibilityLabel("Şifre")
-            }
-
-            field("Sertifika parmak izi (isteğe bağlı)", error: model.errors[.trustedCerts],
-                  helper: "Her satıra bir parmak izi. İki nokta ve boşluklu yapıştırma kabul edilir.") {
-                TextField("", text: bind(\.trustedCerts, .trustedCerts), prompt: Text("64 haneli onaltılık değer"), axis: .vertical)
-                    .lineLimit(2...4)
-                    .font(.system(.callout, design: .monospaced))
-                    .accessibilityLabel("Sertifika parmak izi")
-            }
-
-            HStack(alignment: .top, spacing: 10) {
-                field("Realm (isteğe bağlı)", error: model.errors[.realm]) {
-                    TextField("", text: bind(\.realm, .realm))
+            AdvancedGroup(title: "Gelişmiş", isOpen: $advancedOpen) {
+                FormRow(label: "Realm", error: model.errors[.realm]) {
+                    TextField("", text: bind(\.realm, .realm), prompt: Text("İsteğe bağlı"))
                         .accessibilityLabel("Realm")
                 }
-                field("Denetim adresi (isteğe bağlı)", error: model.errors[.probeAddress]) {
+                RowDivider()
+                FormRow(label: "Denetim adresi", error: model.errors[.probeAddress],
+                        helper: "Tünel açıkken canlılığı denetler (isteğe bağlı).") {
                     TextField("", text: bind(\.probeAddress, .probeAddress), prompt: Text("10.0.0.1:443"))
                         .accessibilityLabel("Denetim adresi")
                 }
@@ -157,19 +165,25 @@ struct ProfileEditorView: View {
 
             HStack {
                 if !model.isNew {
-                    Button("Sil…", role: .destructive) { model.confirmingDelete = true }
+                    Button("Sil…") { model.confirmingDelete = true }
+                        .buttonStyle(.action)
                 }
                 Spacer()
                 Button("Vazgeç") { model.close() }
                     .keyboardShortcut(.cancelAction)
+                    .buttonStyle(.action)
                 Button("Kaydet") { model.save() }
                     .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.actionProminent)
             }
             .padding(.top, 4)
         }
-        .textFieldStyle(.roundedBorder)
+        .textFieldStyle(.plain)
         .padding(20)
         .frame(width: 440)
+        .onChange(of: model.errors) { _, errors in
+            if errors[.realm] != nil || errors[.probeAddress] != nil { advancedOpen = true }
+        }
         .confirmationDialog(
             "“\(model.draft.name)” silinsin mi?",
             isPresented: $model.confirmingDelete,
@@ -187,37 +201,5 @@ struct ProfileEditorView: View {
             get: { model.draft[keyPath: keyPath] },
             set: { model.draft[keyPath: keyPath] = $0; model.clearError(field) }
         )
-    }
-
-    /// Görünür etiket üstte, hata alanın hemen altında.
-    private func field<Content: View>(
-        _ label: String, error: String?, helper: String? = nil, @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.callout)
-            content()
-            if error != nil {
-                errorLine(error)
-            } else if let helper {
-                Text(helper)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    @ViewBuilder
-    private func errorLine(_ error: String?) -> some View {
-        if let error {
-            Label {
-                Text(error).fixedSize(horizontal: false, vertical: true)
-            } icon: {
-                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
-            }
-            .font(.caption)
-            .accessibilityLabel("Hata: \(error)")
-        }
     }
 }
