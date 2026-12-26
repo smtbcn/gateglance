@@ -33,10 +33,13 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
         present(window)
     }
 
-    func showServerEditor(for id: UUID?) {
+    /// `scanHostKey`: pencere açılınca sunucunun anahtarı hemen alınır ("Anahtarı al"); sunucu anahtarı değişince kullanılır.
+    /// Açık pencerede bir tarama ya da onay sürüyorsa ona dokunulmaz.
+    func showServerEditor(for id: UUID?, scanHostKey: Bool = false) {
         if let id, let existing = serverEditors.values.first(where: { $0.model.id == id }) {
             existing.window.makeKeyAndOrderFront(nil)
             NSApp.activate()
+            if scanHostKey, existing.model.scan == .idle { existing.model.scanHostKeys() }
             return
         }
         let choices = vpn.entries.map { SSHEditorModel.VPNChoice(id: $0.id, name: $0.profile.name) }
@@ -48,6 +51,7 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
         model.close = { [weak window] in window?.close() }
         serverEditors[ObjectIdentifier(window)] = (window, model)
         present(window)
+        if scanHostKey, !model.isNew { model.scanHostKeys() }
     }
 
     /// Özel anahtar dosyası seçici. Başlangıç klasörünü sistem seçer; hiçbir klasör kendiliğinden taranmaz.

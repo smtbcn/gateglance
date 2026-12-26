@@ -35,8 +35,8 @@ yazılmaz. Yardımcı kurulunca uygulama otomatik olarak ona bağlanır.
     VPN bağlamaz. Sertifika karşılaştırması, zorla kapatma onayı ve profil geçiş onayı da kartın içinde açılır.
   - **Diğer VPN'ler:** başlığın sağında + düğmesi; satırlar ince ayraçlı tek yuvarlatılmış grupta
     (simge, ad, anahtar). Satıra tıklamak ya da klavyeyle seçmek profili düzenler; kalem üzerine gelince
-    ve klavye odağında görünür. Adres ve kullanıcı adı panelde gösterilmez. "Sunucular" grubu SSH
-    aşamasında aynı `PanelGroup` bileşeniyle eklenecek.
+    ve klavye odağında görünür. Adres ve kullanıcı adı panelde gösterilmez. "Sunucular" grubu aynı
+    `PanelGroup` bileşenidir (bkz. SSH bölümü).
   - **Alt satır:** solda sürüm (ve varsa "Deneme kipi" rozeti), sağda Ayarlar ve Çık simge düğmeleri.
 - Profil ve ayar pencereleri aynı gruplu düzendedir; profil penceresinde realm ve denetim adresi
   "Gelişmiş" başlığı altındadır (hata varsa kendiliğinden açılır).
@@ -46,6 +46,32 @@ yazılmaz. Yardımcı kurulunca uygulama otomatik olarak ona bağlanır.
 - Yanlış şifrede ve sertifika değişiminde kendiliğinden yeniden denemez. Sertifika değişince eski ve
   yeni parmak izi yan yana gösterilir; yeni sertifikaya yalnız onayınızla güvenilir.
 - Bağlantı koptuğunda macOS bildirimi gösterir ve kendiliğinden yeniden bağlanmaz.
+
+## SSH
+
+Kayıtlı sunucuya terminalden kısa adla bağlanılır (`ssh sunucu1`); `scp`, `sftp`, `rsync` ve `git` de aynı adla çalışır.
+Sunucular panelin "Sunucular" grubunda eklenir, düzenlenir ve kipi değiştirilir.
+
+- **Şifreli:** terminal her girişte şifreyi sorar, uygulama şifre vermez. Bu kipte `BatchMode=yes` ile giriş
+  reddedilir. Adrese giren bir anahtar dosyası varsa (`~/.ssh/config` ya da varsayılan `~/.ssh/id_*`) satırda
+  "Anahtarla atlanabilir" uyarısı çıkar.
+- **Şifresiz:** bağlantıyı uygulama kasadaki şifre ya da anahtarla açar, terminal o bağlantıyı kullanır. Bu Mac'teki
+  her program şifre sormadan bağlanabilir. Sunucu anahtarı onaylanmış olmalıdır; anahtar değişirse bağlantı durur
+  ve uygulama sunucu penceresini açıp anahtarı yeniden almayı önerir. Yanlış şifre kasadaki değer değişene kadar
+  yeniden denenmez.
+- **Erişim kapalı:** `ssh` hemen hata verir.
+
+Kurulum gerektirenler:
+
+- Sunucu kayıtları ve sırlar yardımcının kasasında durur. Yardımcı kurulu değilken uygulama deneme kipindedir:
+  kayıtlar bellekte, terminalden bağlanılmaz.
+- Terminalde kısa adların çalışması için Ayarlar'dan "Terminal bağlantısı" kurulur. `~/.ssh/config` başına birkaç
+  satır eklenir, önce yedek alınır; kaldırınca yalnız bu satırlar silinir.
+
+Sınırlar: uygulama kapalıyken kısa adlar çalışmaz (`ssh` eskisi gibi davranır). Bir sunucuda en çok 10 eşzamanlı oturum
+açılır. Kendi SSH kütüphanesini kullanan programlar bu düzenden yararlanamaz. Şifre kabul eden gerçek bir sunucu
+denenmedi; şifre yolu sahte `ssh` ile, anahtar ve parolalı anahtar yolu gerçek `sshd` ile sınandı. Ayrıntı:
+`docs/ANALIZ.md` bölüm 5.
 
 ## Gereksinimler
 
@@ -71,9 +97,11 @@ Deneme için ortam değişkenleri:
 |---|---|
 | `GATEGLANCE_DEFAULTS_SUITE` | Gerçek tercihlere dokunmadan ayrı bir tercih alanı kullanır. |
 | `GATEGLANCE_ALLOW_MULTIPLE=1` | Tek örnek korumasını atlar. |
+| `GATEGLANCE_TEST_SSH_HOME` | Yalnız deneme kipinde (ayrı tercih alanı ya da senaryo verilmiş, taklit VPN): gerçek SSH oturum katmanı verilen geçici klasördeki `.gateglance` ve `.ssh/config` ile çalışır, sunucular klasördeki `deneme-sunucular.json` dosyasından gelir. Gerçek ev klasörü ve gerçek `.ssh`/`.gateglance`'e çıkan klasörler reddedilir; yardımcıya bağlanılmaz. |
 | `GATEGLANCE_FAKE_SCENARIO` | Sahte hizmetin senaryosu: `success`, `wrongPassword`, `certificateChanged`, `dropsAfter`, `slowDisconnect`, `stuckDisconnect`, `external`. İki örnek profil yükler, bildirim izni istenmez. |
 
 ```sh
+./Tests/scripts/uygulama-uctan-uca.sh   # ./build.sh paketiyle SSH uçtan uca (geçici sshd, ~20 sn)
 dist/GateGlance.app/Contents/MacOS/GateGlance --snapshot <dizin>   # panelin bütün durumları, pencereler ve simgeler PNG (açık/koyu)
 ```
 
@@ -82,6 +110,8 @@ dist/GateGlance.app/Contents/MacOS/GateGlance --snapshot <dizin>   # panelin bü
 - `GateGlanceCore`: AppKit içermeyen mantık (profil, girdi denetimi, durum makinesi, günlük çözümleyici, sahte hizmet, XPC istemcisi).
 - `GateGlanceHelperCore`: yardımcının kütüphanesi (kasa, anahtar sağlayıcı, tünel denetleyicisi, istemci politikası, XPC sunucusu).
 - `gateglance-helper`: yardımcı ikilisi (yalnız `main`; root değilse hiçbir şey yazmadan çıkar).
+- `GateGlanceSSH`: SSH oturum katmanı (ana bağlantılar, `gg-ssh` soketi, `~/.ssh/config` bağlayıcısı).
+- `gg-ssh`: `ssh` ile uygulama arasındaki küçük aracı (`Match exec` ve askpass).
 - `GateGlance`: menü çubuğu uygulaması.
 - `docs/ANALIZ.md`: mimari, tehdit modeli ve aşamalar.
 

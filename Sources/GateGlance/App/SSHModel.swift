@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import GateGlanceCore
+import GateGlanceSSH
 
 /// Sunucular grubunun, sunucu penceresinin ve "Terminal bağlantısı" ayarının tek gerçek kaynağı.
 /// `loginSecret` burada çağrılmaz: sırrı yalnız oturum katmanı ana bağlantıyı açarken ister.
@@ -40,10 +41,17 @@ final class SSHModel: ObservableObject {
 
     /// "Yeniden dene" için: yardımcıya yeniden bağlanıp listeyi yeniler (VPN ile aynı bağlantı). Takılı değilse yalnız liste okunur.
     var retryConnection: (() -> Void)?
+    /// Bir sunucunun anahtarı değişti: sunucu penceresi açılıp "Anahtarı al" akışı başlatılır. Aynı durum için bir kez çağrılır.
+    var onHostKeyChanged: (UUID) -> Void = { _ in }
 
     private var streamTask: Task<Void, Never>?
+    private var sessionStart: Task<Void, Never>?
     private var started = false
     private var reloadGeneration = 0
+    private var keyChanges = SSHHostKeyChangeTracker()
+    /// Oturum hizmeti başarıyla başladı. Başlamadıysa (örneğin başka kopya soketi tutuyorsa) hizmete liste bildirilmez
+    /// ve durdurulmaz: o kopyanın dosyalarına dokunulmasın.
+    private(set) var sessionRunning = false
 
     var isSimulated: Bool { servers.isSimulated }
 
@@ -79,18 +87,42 @@ final class SSHModel: ObservableObject {
     func start() {
         guard !started else { return }
         started = true
-        streamTask = Task { [weak self] in
+        let startup = Task { [weak self] in
             guard let self else { return }
             do {
                 try await sessions.start()
+                sessionRunning = true
             } catch {
-                sessionError = SSHPresentation.failureText(error, action: .start)
+                sessionError = SSHSessionText.startFailure(error)
             }
+        }
+        sessionStart = startup
+        streamTask = Task { [weak self] in
+            await startup.value
+            guard let self else { return }
             await reload()
             await refreshConnector()
             let stream = await sessions.stateUpdates()
-            for await next in stream { states = next }
+            for await next in stream {
+                states = next
+                for id in keyChanges.update(next) { onHostKeyChanged(id) }
+            }
         }
+    }
+
+    /// Çıkışta çağrılır: oturum hizmeti açıksa ana bağlantıları, soketi ve geçici dosyaları temizler.
+    /// Hizmet başlamadıysa hiçbir şey yapmaz.
+    func stop() async {
+        await sessionStart?.value  // açılış sürüyorsa bitmesi beklenir; yoksa arkada kalan soket ve süreçler temizlenemez
+        guard sessionRunning else { return }
+        sessionRunning = false
+        streamTask?.cancel()
+        await sessions.stop()
+    }
+
+    /// Hizmet kurulurken belli olan bir sorunu (ör. reddedilen deneme klasörü) panelde gösterir.
+    func reportSessionError(_ text: String) {
+        sessionError = text
     }
 
     func reload() async {
@@ -99,12 +131,19 @@ final class SSHModel: ObservableObject {
         do {
             let loaded = try await servers.servers()
             guard generation == reloadGeneration else { return }
+            let before = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             entries = loaded
             loadError = nil
             // Silinen sunucunun eski uyarıları ve durumları kalmasın.
             let ids = Set(loaded.map(\.id))
             rowNotices = rowNotices.filter { ids.contains($0.key) }
-            await sessions.serversChanged(loaded)
+            if sessionRunning {
+                await sessions.serversChanged(loaded)
+                // Kaydı değişen sunucunun eski hata satırı kalmasın (ör. yeni anahtar onaylandı): sonraki bağlantıda yeniden denenir.
+                for entry in loaded where before[entry.id] != nil && before[entry.id] != entry {
+                    if case .failed? = states[entry.id] { await sessions.close(id: entry.id) }
+                }
+            }
             if let check = bypassCheck {
                 let found = await check(loaded)
                 if generation == reloadGeneration { bypassWarnings = found.intersection(ids) }
@@ -223,6 +262,19 @@ final class SSHModel: ObservableObject {
                 connectorError = SSHPresentation.failureText(error, action: action == .install ? .installConnector : .removeConnector)
             }
             await refreshConnector()
+        }
+    }
+}
+
+/// Oturum hizmetinin (GateGlanceSSH) başlatma hatalarının kısa Türkçe metinleri. Yol ya da ham hata metni içermez.
+enum SSHSessionText {
+    static func startFailure(_ error: Error) -> String {
+        guard let failure = error as? SSHSessionError else { return SSHPresentation.failureText(error, action: .start) }
+        switch failure {
+        case .alreadyRunning: return "GateGlance'in başka bir kopyası açık; terminal bağlantısı o kopyada çalışıyor."
+        case .insecureDirectory: return "~/.gateglance klasörü güvenli değil. Sahibi siz olmalı, başkalarına izin verilmemeli."
+        case .pathTooLong: return "Ev klasörünün yolu çok uzun; terminal bağlantısı başlatılamadı."
+        case .socketUnavailable: return "Terminal bağlantı soketi açılamadı."
         }
     }
 }

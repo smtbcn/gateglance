@@ -6,8 +6,9 @@ import Foundation
 ///
 /// Salt okumadır ve hiçbir komut çalıştırmaz: `ssh -G` kullanılmaz, çünkü `Match exec` komutlarını çalıştırır. Bunun
 /// yerine küçük bir ayrıştırıcı blokları değerlendirir; değerlendirilemeyen koşullar (`Match exec`, `localnetwork`...)
-/// "uyabilir" sayılır (uyarı tarafında yanılmak daha güvenli). Varsayılan `~/.ssh/id_*` ve ajandaki anahtarlar sayılmaz.
-/// Sonuç yalnız bool'dur; yol ya da değer döndürülmez, günlüğe yazılmaz.
+/// "uyabilir" sayılır (uyarı tarafında yanılmak daha güvenli). ssh'ın varsayılan olarak denediği `<ev>/.ssh/id_*`
+/// özel anahtar dosyalarının varlığı da sayılır (yalnız `stat`; içerik okunmaz, `.pub` sayılmaz). Ajandaki anahtarlar
+/// sayılmaz. Sonuç yalnız bool'dur; yol ya da değer döndürülmez, günlüğe yazılmaz.
 public enum SSHKeyBypassCheck {
     public static func hasUsableKey(
         configPath: String, host: String, port: Int, username: String, homeDirectory: String,
@@ -34,7 +35,17 @@ public enum SSHKeyBypassCheck {
             if let user = block.values("user").first, user != username { continue }
             for identity in identities where identityExists(identity, context: context) { return true }
         }
-        return false
+        return defaultIdentityExists(home: homeDirectory)
+    }
+
+    /// ssh'ın `IdentityFile` verilmediğinde denediği özel anahtar dosya adları.
+    static let defaultIdentityNames = ["id_rsa", "id_dsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk", "id_xmss"]
+
+    private static func defaultIdentityExists(home: String) -> Bool {
+        defaultIdentityNames.contains { name in
+            var info = stat()
+            return stat(home + "/.ssh/" + name, &info) == 0 && (info.st_mode & S_IFMT) == S_IFREG
+        }
     }
 
     struct Context {

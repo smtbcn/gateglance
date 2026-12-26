@@ -171,6 +171,23 @@ Dosyada şifre veya anahtar olmaz. Adres, kullanıcı ve port kısa süre diskte
 
 Şifreyle kimlik doğrulayan gerçek bir sunucu hâlâ denenmedi: root olmayan `sshd` Mac hesabının şifresini doğrulayamıyor, bu Mac'te Docker imajı ve paramiko da yok. Testlerde parola yolu gerçek `ssh-add` ve parolalı anahtarla, şifre yolu ise askpass'i gerçek `ssh` gibi kendi çocuğu olarak çağıran sahte bir `ssh` ile sınanıyor. Şifre kabul eden yerel bir test sunucusu hâlâ açık iş.
 
+#### Gerçek paketle uçtan uca (`Tests/scripts/uygulama-uctan-uca.sh`) [Ö]
+
+`./build.sh` çıktısındaki imzalı uygulama, gömülü `gg-ssh` ile, deneme kipinde (taklit VPN ve sunucu hizmeti, gerçek oturum katmanı, `GATEGLANCE_TEST_SSH_HOME`) açılır; sunucu 127.0.0.1'deki geçici `sshd`'dir. Tüm `ssh` çağrıları `-F` ve temiz ortamla yapılır. Betik yaklaşık 20 sn sürer (derleme hariç). Son koşuda 47 denetimin hepsi geçti:
+
+| Deneme | Sonuç |
+|---|---|
+| `ssh sunucu1 komut`, `BatchMode=yes` | Çalıştı; ikinci çağrı aynı ana bağlantıdan, ana bağlantı sayısı 1 |
+| `scp` yükleme ve indirme, `git clone`, `push`, `ls-remote` | Çalıştı; ana bağlantı sayısı yine 1 |
+| Parolalı anahtar (askpass, imzalı `gg-ssh` özeti Info.plist'ten canlı okunarak) | Çalıştı; ana bağlantı 2 |
+| Şifreli kipte `BatchMode=yes` | Reddedildi (çıkış 255), ana bağlantı açılmadı |
+| Kayıtlı anahtardan farklı sunucu anahtarı | Bağlantı durdu, ileti "anahtarı değişti" dedi; uygulama sunucu penceresinde "Anahtarı al" taramasını kendiliğinden başlattı (sshd'ye ikinci bağlantı geldi) |
+| Uygulama SIGTERM ile kapanınca | 1 sn içinde çıktı; ana bağlantılar, açık `ssh` oturumu, soket, ayar ve anahtar dosyaları temizlendi; kayıtlı ad eski davranışa döndü |
+| Uygulama `kill -9` ile öldürülünce | Ana bağlantı yetim kaldı; yeniden açılışta kayıt dosyasındaki süreç sonlandırıldı, klasörler temizlendi, yeni bağlantı çalıştı |
+| Aynı klasörde ikinci örnek | Soket dolu, ikinci örnek kendiliğinden kapandı; birincinin soketi ve ana bağlantıları yerinde kaldı |
+| Test sırrı (`ps` sürekli örneklenerek, dosyalar, tercih alanı, birleşik günlük) | 0 isabet; tarayıcıların sırrı bulduğu olumlu denetimle gösterildi |
+| Boşta CPU (5 sn, iki ana bağlantı açık) | 0 cs |
+
 ### Seçenekler
 
 | Seçenek | Sonuç |
@@ -202,6 +219,8 @@ Sınırlar:
 - Uygulama kapalıyken kayıtlı adlar GateGlance üzerinden çalışmaz; `ssh` kullanıcının kendi ayarıyla eskisi gibi davranır. `gg-ssh` uygulamayı başlatmaz.
 - Uyku ve ağ değişikliğinde kopan ana bağlantı `ServerAliveInterval 10`, `ServerAliveCountMax 3` ile en geç ~30 sn'de fark edilir; sonraki `ssh` yenisini açar.
 - Kendi SSH kütüphanesini kullanan programlar (bazı veritabanı ve FTP istemcileri) bu düzenden yararlanamaz.
+- Uygulama çıkarken (Çık ya da SIGTERM) ana bağlantıları, soketi ve üretilen dosyaları en çok ~3 sn içinde temizler. Zorla öldürülürse sonraki açılış kayıt dosyasındaki (pid, başlangıç zamanı ve yol birebir tutan) süreçleri sonlandırır. Soketi başka bir kopya tutuyorsa ikinci kopya hiçbir dosyaya ya da sürece dokunmaz, panelde "başka bir kopya açık" yazar.
+- "Anahtarla atlanabilir" uyarısı Şifreli sunucularda `~/.ssh/config`te adrese giren, dosyası duran `IdentityFile` satırını ve ssh'ın varsayılan denediği `~/.ssh/id_rsa`, `id_ecdsa`, `id_ed25519` gibi özel anahtar dosyalarının varlığını sayar (yalnız `stat`, içerik okunmaz). Ajandaki anahtarlar görülmez.
 
 ## 6. Tehdit modeli
 

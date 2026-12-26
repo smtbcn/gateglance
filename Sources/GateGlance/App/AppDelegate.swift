@@ -1,5 +1,6 @@
 import AppKit
 import GateGlanceCore
+import GateGlanceSSH
 import Network
 
 @MainActor
@@ -13,11 +14,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var windows: WindowCoordinator?
     private var menuBar: MenuBarController?
     private var pathMonitor: NWPathMonitor?
+    private var terminateSignal: DispatchSourceSignal?
+    private var terminationReply: TerminationReply?
+
+    /// Çıkışta oturum hizmetinin temizliği için en çok beklenen süre.
+    static let sessionStopTimeout: Duration = .seconds(3)
 
     /// Test için: GATEGLANCE_DEFAULTS_SUITE ayrı bir tercih alanı kullanır (gerçek tercihlere dokunulmaz),
     /// GATEGLANCE_ALLOW_MULTIPLE=1 tek örnek korumasını atlar, GATEGLANCE_FAKE_SCENARIO sahte hizmetin
     /// senaryosunu seçer (success, wrongPassword, certificateChanged, dropsAfter, slowDisconnect, stuckDisconnect, external)
     /// ve iki örnek profil ile iki örnek sunucu (`sunucu1`, `sunucu2`) yükler.
+    /// GATEGLANCE_TEST_SSH_HOME=<geçici klasör> yalnız bu test kipinde (taklit VPN ve sunucu hizmeti) anlamlıdır:
+    /// gerçek oturum katmanı o klasördeki `.gateglance` ve `.ssh/config` ile çalışır, sunucular klasördeki
+    /// `deneme-sunucular.json` dosyasından gelir. Gerçek ev klasörü reddedilir; yardımcıya bağlanılmaz.
     override init() {
         let environment = ProcessInfo.processInfo.environment
         let suite = environment["GATEGLANCE_DEFAULTS_SUITE"].flatMap { UserDefaults(suiteName: $0) }
@@ -36,9 +45,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let service = AppDelegate.makeService(isTestMode: isTestMode, scenario: scenario, seed: seed)
         model = VPNModel(service: service, lastProfile: LastProfileStore(defaults: suite ?? .standard))
-        let services = AppDelegate.makeSSHServices(vpn: service, seedSamples: scenarioName != nil)
+        let services = AppDelegate.makeSSHServices(
+            vpn: service, isTestMode: isTestMode, testHome: environment["GATEGLANCE_TEST_SSH_HOME"], seedSamples: scenarioName != nil
+        )
         ssh = SSHModel(servers: services.servers, sessions: services.sessions)
         ssh.bypassCheck = services.bypassCheck
+        if let refusal = services.refusal { ssh.reportSessionError(refusal) }
         model.registrar = services.registrar
         // Yardımcıyla yeniden bağlanma tek yoldan geçer (`VPNModel.retryHelper`): VPN profilleri ve sunucu listesi birlikte yenilenir.
         model.onHelperReconnected = { [weak ssh] in await ssh?.reload() }
@@ -54,26 +66,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var registrar: HelperRegistering?
         /// `~/.ssh/config` içinde sunucunun adresine giren anahtar var mı (salt okuma). nil: uyarı gösterilmez.
         var bypassCheck: (@Sendable ([SSHServerEntry]) async -> Set<UUID>)?
+        /// Hizmet kurulurken belli olan sorun (reddedilen deneme klasörü); panelde gösterilir.
+        var refusal: String?
     }
 
-    /// Gerçek kipte sunucu kayıtları VPN ile aynı XPC istemcisidir (yeniden bağlanma ikisini birlikte kapsar);
-    /// deneme kipinde bellekte çalışan sahte hizmet ve "Deneme kipi" rozeti.
-    private static func makeSSHServices(vpn: VPNService, seedSamples: Bool) -> SSHServices {
-        let servers: SSHServerService
-        var registrar: HelperRegistering?
+    /// Gerçek kipte sunucu kayıtları VPN ile aynı XPC istemcisidir (yeniden bağlanma ikisini birlikte kapsar) ve oturum
+    /// katmanı gerçek `~/.gateglance` ile `~/.ssh/config` üzerinde çalışır. Deneme kipinde bellekte çalışan sahte hizmet
+    /// ve "Deneme kipi" rozeti; oturum katmanı taklittir. Tek istisna `testHome`: yalnız test kipinde ve yalnız taklit
+    /// VPN ile gerçek oturum katmanı o klasörde çalışır (yardımcıya hiç bağlanılmaz).
+    private static func makeSSHServices(vpn: VPNService, isTestMode: Bool, testHome: String?, seedSamples: Bool) -> SSHServices {
         if let client = vpn as? XPCVPNService {
-            servers = client
-            registrar = XPCHelperRegistrar()
-        } else {
-            servers = FakeSSHServerService(seed: seedSamples ? FakeSSHServerService.samples : [])
+            let manager = SSHSessionManager(configuration: .standard(), serverService: client)
+            return SSHServices(
+                servers: client, sessions: manager, registrar: XPCHelperRegistrar(), bypassCheck: bypassCheck(manager), refusal: nil
+            )
+        }
+        var refusal: String?
+        if isTestMode, let testHome, !testHome.isEmpty {
+            switch testSessionServices(home: testHome) {
+            case .success(let services): return services
+            case .failure(let message): refusal = message
+            }
         }
         return SSHServices(
-            servers: servers,
-            // TAKILACAK (2a): GateGlanceSSH oturum katmanı (SSHSessionService) buraya gelir; şimdilik yerel taklit.
-            sessions: PreviewSSHSessionService(),
-            registrar: registrar,
-            bypassCheck: nil  // TAKILACAK (2a): `~/.ssh/config` anahtar uyarısı denetimi.
+            servers: FakeSSHServerService(seed: seedSamples ? FakeSSHServerService.samples : []),
+            sessions: PreviewSSHSessionService(), registrar: nil, bypassCheck: nil, refusal: refusal
         )
+    }
+
+    private enum TestServicesResult {
+        case success(SSHServices)
+        case failure(String)
+    }
+
+    /// Deneme klasöründe gerçek oturum katmanı: klasör ve sunucu dosyası denetlenir, biri uymazsa taklide dönülür.
+    private static func testSessionServices(home: String) -> TestServicesResult {
+        let resolved: String
+        switch SSHTestHome.validate(home, realHomes: SSHTestHome.currentRealHomes()) {
+        case .success(let path): resolved = path
+        case .failure(let rejection): return .failure(rejection.message)
+        }
+        let seeds: [FakeSSHServerService.Seed]
+        do {
+            seeds = try SSHTestServersFile.load(home: resolved)
+        } catch let error as SSHTestServersFile.LoadError {
+            return .failure(error.message)
+        } catch {
+            return .failure("Deneme sunucu dosyası okunamadı.")
+        }
+        let servers = FakeSSHServerService(seed: seeds)
+        var configuration = SSHSessionConfiguration.standard()
+        configuration.layout = SSHRunLayout(base: URL(fileURLWithPath: resolved).appendingPathComponent(".gateglance"))
+        configuration.sshConfigPath = resolved + "/.ssh/config"
+        configuration.homeDirectory = resolved
+        let manager = SSHSessionManager(configuration: configuration, serverService: servers)
+        return .success(SSHServices(servers: servers, sessions: manager, registrar: nil, bypassCheck: bypassCheck(manager), refusal: nil))
+    }
+
+    /// Yalnız Şifreli sunucular için: `~/.ssh/config`te ya da varsayılan anahtar dosyalarında girişe yarayan anahtar var mı.
+    private static func bypassCheck(_ manager: SSHSessionManager) -> @Sendable ([SSHServerEntry]) async -> Set<UUID> {
+        { entries in
+            Set(entries.filter { $0.server.mode == .prompt && manager.keyBypassPossible(for: $0.server) }.map(\.id))
+        }
     }
 
     /// Yardımcı kuruluysa XPC istemcisi; değilse (ve test kipinde) sahte hizmet ve "Deneme kipi" satırı.
@@ -98,11 +152,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         NSApp.setActivationPolicy(.accessory)
         MainMenu.install()
+        observeTerminateSignal()
 
         let windows = WindowCoordinator(vpn: model, ssh: ssh, settings: settings, loginItem: loginItem)
         self.windows = windows
         model.openEditor = { [weak windows] id in windows?.showEditor(for: id) }
         ssh.openEditor = { [weak windows] id in windows?.showServerEditor(for: id) }
+        ssh.onHostKeyChanged = { [weak windows] id in windows?.showServerEditor(for: id, scanHostKey: true) }
         model.onConnected = { [weak self] in self?.notifier.requestAuthorizationIfNeeded() }
         model.onDropped = { [weak self] name in self?.notifier.notifyDropped(profileName: name) }
 
@@ -137,9 +193,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pathMonitor = monitor
     }
 
+    /// `kill <pid>` (SIGTERM) de normal çıkış yolundan geçer: ana bağlantılar ve soket temizlenir.
+    private func observeTerminateSignal() {
+        signal(SIGTERM, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        // `terminate` iç içe bir olay döngüsü açar; ana kuyruğun kendi boşaltması içinden çağrılırsa `terminateLater`
+        // bekleyişindeki görevler hiç çalışmaz. Bu yüzden zamanlayıcıyla (ana kuyruk dışından) çağrılır.
+        source.setEventHandler { NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0) }
+        source.resume()
+        terminateSignal = source
+    }
+
+    /// Oturum hizmeti açıksa çıkış, hizmet temizlenene kadar (en çok `sessionStopTimeout`) bekler. Hizmet açılmadıysa
+    /// (örneğin başka bir kopya soketi tutuyor) hemen çıkılır ve o kopyanın dosyalarına dokunulmaz.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if terminationReply != nil { return .terminateLater }
+        let reply = TerminationReply()
+        terminationReply = reply
+        Task { @MainActor [ssh] in
+            await ssh.stop()
+            reply.send()
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: Self.sessionStopTimeout)
+            reply.send()
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         // VPN bağlantısına dokunulmaz: uygulama kapanınca tünel olduğu gibi kalır.
         menuBar?.remove()
+    }
+}
+
+/// `terminateLater` yanıtının tam bir kez gönderilmesi için.
+@MainActor
+private final class TerminationReply {
+    private var sent = false
+
+    func send() {
+        guard !sent else { return }
+        sent = true
+        NSApp.reply(toApplicationShouldTerminate: true)
     }
 }
 

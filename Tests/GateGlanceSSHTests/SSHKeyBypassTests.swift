@@ -60,4 +60,20 @@ final class SSHKeyBypassTests: XCTestCase {
         XCTAssertTrue(try check("Include ek.conf\n"))
         XCTAssertTrue(try check("Include \(home.path)/.ssh/e*.conf\n"))
     }
+
+    func testDefaultIdentityFilesCountByExistenceOnly() throws {
+        XCTAssertFalse(try check(""), "varsayılan anahtar yokken uyarı yok")
+        let ssh = home.appendingPathComponent(".ssh")
+        try Data("yalnız açık anahtar".utf8).write(to: ssh.appendingPathComponent("id_ed25519.pub"))
+        try Data("başka dosya".utf8).write(to: ssh.appendingPathComponent("id_ornek"))
+        XCTAssertFalse(try check(""), ".pub ve varsayılan olmayan adlar sayılmaz")
+        try FileManager.default.createDirectory(at: ssh.appendingPathComponent("id_rsa"), withIntermediateDirectories: false)
+        XCTAssertFalse(try check(""), "klasör sayılmaz")
+        try Data("içerik okunmaz".utf8).write(to: ssh.appendingPathComponent("id_ed25519"))
+        XCTAssertTrue(try check(""), "varsayılan özel anahtar dosyası uyarı sayılır")
+        XCTAssertTrue(try check("Host baska\n  HostName 10.9.9.9\n"), "ayarda kayıt olmasa da varsayılan anahtar sayılır")
+        // İçerik okunmuyorsa okunamayan dosya da sayılır.
+        chmod(ssh.appendingPathComponent("id_ed25519").path, 0)
+        XCTAssertTrue(try check(""))
+    }
 }

@@ -41,7 +41,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "GateGlance",
-            dependencies: ["GateGlanceCore"],
+            dependencies: ["GateGlanceCore", "GateGlanceSSH"],
             path: "Sources/GateGlance"
         ),
         .testTarget(
