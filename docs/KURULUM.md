@@ -95,11 +95,54 @@ Geri dönüş: yukarıdakilerden biri tutmuyorsa anahtarı kapatın, bugün kull
 
 Sorunsuz birkaç gün geçtiyse bugün kullandığınız VPN betiğini ve onun Anahtarlık kaydını kaldırabilirsiniz. Bu adım geri alınamaz; önce betiği başka bir klasöre yedekleyin. Bu belge kaldırma komutu vermez; ne sileceğinize siz karar verin.
 
-## 2. bölümle eklenecek: SSH adımları
+## 2. SSH bölümü
 
-(Bu başlık SSH aşaması bitince doldurulacak: sunucuları uygulamaya ekleme, `~/.ssh/config` bağlantısı, geri dönüş komutları.)
+Önce 1. bölüm bitmiş olmalı: sunucu kayıtları da yardımcının kasasında durur. Bugün kullandığınız `ssh` adları bu adımlarda değişmez; yalnız uygulamaya aynı adla bir sunucu eklerseniz o ad artık GateGlance'ten geçer. İlk denemede farklı bir ad kullanın (ör. `gg-sunucu1`).
+
+### 2.1 Sunucuyu ekle
+
+Panelde "Sunucular" başlığındaki + düğmesine basın: kısa ad, adres, port, kullanıcı adı, kip, şifre ya da özel anahtar.
+
+- **Şifreli:** terminal her girişte şifreyi sorar.
+- **Şifresiz:** `ssh ad` sormadan girer. Bu Mac'te sizin hesabınızla çalışan her program (yapay zekâ aracıları dahil) aynı yoldan girebilir ve o sunucu kullanıcısının bütün yetkisine sahip olur. GateGlance komutları süzmez. Yalnız okuma istiyorsanız sunucuda yazma yetkisi olmayan ayrı bir kullanıcı açıp burada onu girin.
+
+"Anahtarı al" düğmesine basın, çıkan parmak izini sunucunun bilinen parmak iziyle karşılaştırıp onaylayın, sonra "Kaydet".
+
+Geri dönüş: sunucuya tıklayın, "Sil…".
+
+### 2.2 Terminal bağlantısını kur
+
+```
+cp -p ~/.ssh/config ~/.ssh/config.elle-yedek     # dosya varsa
+```
+
+Ayarlar > "Terminal bağlantısı" > "Kur…". Uygulama dosyanın başına birkaç satır ekler; geri kalanına dokunmaz. OpenSSH 9.9 ya da üstü gerekir (`ssh -V`).
+
+Geri dönüş: aynı yerde "Kaldır…". Uygulama silinmişse `~/.ssh/config` dosyasının başındaki GateGlance bloğunu (başlangıç ve bitiş satırları dahil) elle silin ya da yedeği geri koyun:
+
+```
+cp -p ~/.ssh/config.elle-yedek ~/.ssh/config
+```
+
+Yedekten dönmek, yedekten sonra yaptığınız değişiklikleri de siler.
+
+### 2.3 Dene
+
+```
+ssh gg-sunucu1
+```
+
+- Şifresiz kipte sormadan girmeli, Şifreli kipte şifre sormalı.
+- Panelde o sunucunun erişimini kapatın: aynı komut hemen hata vermeli.
+- Eski adlarınız (`ssh` ile bugün kullandıklarınız) eskisi gibi çalışmalı.
+
+Uygulama kapalıyken `ssh`, GateGlance hiç yokmuş gibi davranır.
+
+Geri dönüş: 2.2'deki "Kaldır…". Eski `ssh` düzeniniz olduğu gibi durur.
 
 ## Kaldırma
+
+Terminal bağlantısını kurduysanız önce uygulamada Ayarlar > "Terminal bağlantısı" > "Kaldır…" deyin; kaldırma betiği `~/.ssh/config` dosyasına dokunmaz.
 
 ```
 sudo ./scripts/yardimci-kaldir.sh                      # servis, dosyalar, onay hakkı; kasa kalır

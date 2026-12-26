@@ -6,13 +6,9 @@ durumu simgenin şeklinden ve renginden gösterir. Arayüz Türkçedir. Dış ba
 
 ## Durum
 
-**Geliştirme aşamasında. Henüz gerçek VPN bağlantısı kurmaz.**
-
-Yetkili yardımcı (`gateglance-helper`) yazıldı ve test edildi: şifreli kasa, openfortivpn süreç
-denetimi, XPC arayüzü, istemci denetimi. **Kurulumu henüz yok** (kurulum betiği bir sonraki
-aşamada gelecek). Yardımcı kurulu değilken uygulama bellekte çalışan sahte hizmetle açılır; panelin
-alt satırında "Deneme kipi" rozeti görünür, hiçbir süreç başlatılmaz, ağa dokunulmaz, diske profil ya da şifre
-yazılmaz. Yardımcı kurulunca uygulama otomatik olarak ona bağlanır.
+**İlk sürüm; gerçek VPN ve sunucuyla henüz denenmedi.** Kurulum adımları ve her adımın geri dönüşü:
+[docs/KURULUM.md](docs/KURULUM.md). Yardımcı kurulu değilken uygulama deneme kipinde açılır: ağa dokunmaz,
+diske profil ya da şifre yazmaz.
 
 ## Ne yapar
 
