@@ -4,7 +4,7 @@ import SwiftUI
 /// elle yazılan metin Return ile işlenir. Pano kendiliğinden okunmaz; yapıştırmayı kullanıcı yapar.
 struct PasteBox: View {
     @Binding var text: String
-    var prompt = "Bilgiyi buraya yapıştırın (⌘V). Örnek: 192.0.2.10, deneme, şifre"
+    var prompt = "Bilgiyi buraya yapıştırın (⌘V): IP, kullanıcı ve şifre ya da ssh komutu"
     var submit: () -> Void
 
     var body: some View {

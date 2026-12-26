@@ -11,7 +11,7 @@ final class SSHPasteTests: XCTestCase {
     }
 
     func testIPUserPasswordTextFillsEverythingElseIsAsked() {
-        let pasted = ConnectionPasteParser.server(from: "10.20.30.40, deneme, gizli-sifre")
+        let pasted = ConnectionPasteParser.server(from: "IP: 10.20.30.40\nKullanıcı: deneme\nŞifre: gizli-sifre")
         let form = SSHPaste.form(from: pasted, taken: [])
         XCTAssertEqual(form.host, "10.20.30.40")
         XCTAssertEqual(form.username, "deneme")
@@ -23,14 +23,14 @@ final class SSHPasteTests: XCTestCase {
     }
 
     func testMissingFieldsAreListedAndUncertainOnesFlagged() {
-        let onlyHost = SSHPaste.form(from: ConnectionPasteParser.server(from: "sunucu1.example.com"), taken: [])
+        let onlyHost = SSHPaste.form(from: ConnectionPasteParser.server(from: "Sunucu: sunucu1.example.com"), taken: [])
         XCTAssertEqual(onlyHost.missing, [.username, .password])
         XCTAssertEqual(onlyHost.alias, "sunucu1")
         var pasted = PastedServer()
-        pasted.host = PastedValue("a.example.com")
-        pasted.username = PastedValue("ali", isCertain: false)
-        pasted.port = PastedValue(2200, isCertain: false)
-        pasted.password = PastedValue("p")
+        pasted.host = PastedValue(value: "a.example.com", isCertain: true)
+        pasted.username = PastedValue(value: "ali", isCertain: false)
+        pasted.port = PastedValue(value: 2200, isCertain: false)
+        pasted.password = PastedValue(value: "p", isCertain: true)
         let form = SSHPaste.form(from: pasted, taken: [])
         XCTAssertEqual(form.uncertain, [.username, .port])
         XCTAssertEqual(form.port, "2200")
@@ -39,8 +39,8 @@ final class SSHPasteTests: XCTestCase {
 
     func testPrivateKeyInTextSatisfiesCredential() {
         var pasted = PastedServer()
-        pasted.host = PastedValue("a.example.com")
-        pasted.username = PastedValue("ali")
+        pasted.host = PastedValue(value: "a.example.com", isCertain: true)
+        pasted.username = PastedValue(value: "ali", isCertain: true)
         pasted.privateKey = "-----BEGIN OPENSSH PRIVATE KEY-----\nxx\n-----END OPENSSH PRIVATE KEY-----\n"
         XCTAssertTrue(SSHPaste.form(from: pasted, taken: []).missing.isEmpty)
         pasted.isPuTTYKey = true
@@ -74,8 +74,8 @@ final class SSHPasteTests: XCTestCase {
 
     func testVPNPasteFillsDraftAndAsksOnlyMissing() {
         var pasted = PastedVPN()
-        pasted.host = PastedValue("vpn.example.com")
-        pasted.username = PastedValue("ali", isCertain: false)
+        pasted.host = PastedValue(value: "vpn.example.com", isCertain: true)
+        pasted.username = PastedValue(value: "ali", isCertain: false)
         pasted.trustedCertificates = [String(repeating: "ab", count: 32)]
         let form = VPNPasteForm(from: pasted)
         XCTAssertEqual(form.draft.host, "vpn.example.com")

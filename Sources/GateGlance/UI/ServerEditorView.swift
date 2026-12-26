@@ -11,6 +11,8 @@ struct ServerEditorView: View {
     var maxContentHeight: CGFloat? = 600
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Yapıştırılan şifreyi kontrol etmek için göster düğmesi; varsayılan kapalı.
+    @State private var showPassword = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -212,19 +214,48 @@ struct ServerEditorView: View {
     }
 
     @ViewBuilder
+    private var passwordInput: some View {
+        let binding = Binding(
+            get: { model.password },
+            set: { model.password = $0; model.clearError(.password) }
+        )
+        let prompt = Text(model.storedPassword && !model.removePassword ? "Kayıtlı, değiştirmek için yazın" : "Şifre")
+        Group {
+            if showPassword && model.pastedSummary {
+                TextField("", text: binding, prompt: prompt)
+            } else {
+                SecureField("", text: binding, prompt: prompt)
+            }
+        }
+        .inputBox()
+        .accessibilityLabel("Şifre")
+        .disabled(model.removePassword)
+    }
+
+    private var eyeButton: some View {
+        IconButton(
+            systemName: showPassword ? "eye.slash" : "eye", label: showPassword ? "Şifreyi gizle" : "Şifreyi göster",
+            help: showPassword ? "Şifreyi gizle" : "Şifreyi göster"
+        ) { showPassword.toggle() }
+    }
+
+    @ViewBuilder
     private var passwordRows: some View {
         if model.pastedSummary, !model.asking.contains(.password), !model.uncertain.contains(.password), !model.password.isEmpty {
-            // Şifre kapalı gösterilir; metin kutusu yok.
-            FieldRow(label: "Şifre") { readonly(String(repeating: "•", count: 8)) }
+            // Metinden gelen kesin şifre: kapalı gösterilir, göz düğmesiyle kontrol edilir.
+            FieldRow(label: "Şifre") {
+                HStack(spacing: 4) {
+                    readonly(showPassword ? model.password : String(repeating: "•", count: 8))
+                    Spacer(minLength: 0)
+                    eyeButton
+                }
+            }
         } else {
             FieldRow(label: "Şifre", error: model.errors[.password], check: model.uncertain.contains(.password)) {
-                SecureField("", text: Binding(
-                    get: { model.password },
-                    set: { model.password = $0; model.clearError(.password) }
-                ), prompt: Text(model.storedPassword && !model.removePassword ? "Kayıtlı, değiştirmek için yazın" : "Şifre"))
-                    .inputBox()
-                    .accessibilityLabel("Şifre")
-                    .disabled(model.removePassword)
+                HStack(spacing: 4) {
+                    passwordInput
+                    if model.pastedSummary && !model.password.isEmpty { eyeButton }
+                }
             }
         }
         if model.storedPassword {

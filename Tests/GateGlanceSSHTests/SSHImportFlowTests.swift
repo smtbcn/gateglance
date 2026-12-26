@@ -86,7 +86,7 @@ final class SSHImportFlowTests: XCTestCase {
         try await context.manager.start()
 
         let pem = String(data: sshd.userKey, encoding: .utf8) ?? ""
-        let text = "127.0.0.1\n\(context.currentUser)\n\(pem)"
+        let text = "IP: 127.0.0.1\nKullanıcı: \(context.currentUser)\n\(pem)"
         let form = SSHPaste.form(from: ConnectionPasteParser.server(from: text), taken: [])
         XCTAssertEqual(form.host, "127.0.0.1")
         XCTAssertEqual(form.username, context.currentUser)
@@ -144,8 +144,8 @@ final class SSHImportFlowTests: XCTestCase {
         let fake = try FakeSSH.install(in: fakeDirectory, expectedPassword: "gizli-sifre")
         context = try SSHTestContext(sshPath: fake, openTimeout: 8)
         try await context.manager.start()
-        // Yapıştırılan "IP, kullanıcı, şifre" metni → form → kayıt.
-        let form = SSHPaste.form(from: ConnectionPasteParser.server(from: "127.0.0.1, \(context.currentUser), gizli-sifre"), taken: [])
+        // Yapıştırılan "IP, kullanıcı, şifre" metni (etiketli) → form → kayıt.
+        let form = SSHPaste.form(from: ConnectionPasteParser.server(from: "IP: 127.0.0.1\nKullanıcı: \(context.currentUser)\nŞifre: gizli-sifre"), taken: [])
         XCTAssertTrue(form.missing.isEmpty)
         let scanned = try await SSHHostKeyScanner.scan(host: "127.0.0.1", port: sshd.port)
         XCTAssertEqual(SSHPaste.firstConnect(scanned: scanned, pasted: form.fingerprints), .needsApproval)

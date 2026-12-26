@@ -47,12 +47,12 @@ extension SnapshotMode {
 
         // Yapıştır: tam bilgi, eksik bilgi.
         let fullSSH = sshModel([])
-        let full = editor(ssh: fullSSH, paste: "10.20.30.40, deneme, gizli-sifre")
+        let full = editor(ssh: fullSSH, paste: "IP: 10.20.30.40\nKullanıcı: deneme\nŞifre: gizli-sifre")
         draw("sunucu-ekle-yapistir-ozet", full, ssh: fullSSH)
         size("sunucu-ekle-yapistir-ozet", full, ssh: fullSSH)
 
         let partialSSH = sshModel([])
-        let partial = editor(ssh: partialSSH, paste: "sunucu3.example.com")
+        let partial = editor(ssh: partialSSH, paste: "Sunucu: sunucu3.example.com")
         draw("sunucu-ekle-yapistir-eksik", partial, ssh: partialSSH)
 
         // Elle: boş form, anahtarlı form, açık anahtar uyarısı, Gelişmiş açık.
@@ -89,7 +89,7 @@ extension SnapshotMode {
 
         // Parmak izi: ilk bağlanış, gerçek akışla (yapıştır → Devam → tara).
         let flowSSH = sshModel([])
-        let flow = editor(ssh: flowSSH, paste: "10.20.30.40, deneme, gizli-sifre")
+        let flow = editor(ssh: flowSSH, paste: "IP: 10.20.30.40\nKullanıcı: deneme\nŞifre: gizli-sifre")
         flow.save()
         spin(1.2)
         draw("sunucu-ekle-parmak-izi", flow, ssh: flowSSH)
@@ -105,7 +105,7 @@ extension SnapshotMode {
 
         // Metindeki parmak izi sunucununkiyle uyuşmuyor: kaydedilmez.
         let refusedSSH = sshModel([])
-        let refused = editor(ssh: refusedSSH, paste: "10.20.30.41\ndeneme\ngizli-sifre\n\(wrongFingerprint)")
+        let refused = editor(ssh: refusedSSH, paste: "IP: 10.20.30.41\nKullanıcı: deneme\nŞifre: gizli-sifre\n\(wrongFingerprint)")
         refused.save()
         spin(1.2)
         draw("sunucu-ekle-parmak-izi-uyusmuyor", refused, ssh: refusedSSH)
@@ -114,7 +114,7 @@ extension SnapshotMode {
         // Metindeki parmak izi sunucununkiyle aynı: soru sorulmadan kaydedilir.
         let matchSSH = sshModel([])
         let known = PreviewSSHSamples.scannedKeys[0].fingerprint
-        let matched = editor(ssh: matchSSH, paste: "10.20.30.42\ndeneme\ngizli-sifre\n\(known)")
+        let matched = editor(ssh: matchSSH, paste: "IP: 10.20.30.42\nKullanıcı: deneme\nŞifre: gizli-sifre\n\(known)")
         matched.save()
         spin(1.6)
         if matched.step != .result { failures.append("eşleşen parmak izinde soru çıktı: \(matched.step)") }
