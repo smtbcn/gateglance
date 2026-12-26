@@ -1,86 +1,175 @@
 import AppKit
+import GateGlanceCore
 import SwiftUI
 
-/// Ölçüler: 4 pt ritmi. Tıklanan her alan en az `minTarget`.
+// MARK: Ölçüler
+
+/// Boşluk ölçeği: 4 pt ritmi.
+enum Space {
+    static let xxs: CGFloat = 2
+    static let xs: CGFloat = 4
+    static let s: CGFloat = 8
+    static let m: CGFloat = 12
+    static let l: CGFloat = 16
+    static let xl: CGFloat = 20
+    static let xxl: CGFloat = 24
+    static let xxxl: CGFloat = 32
+}
+
+/// Köşe ölçeği. İç içe yüzeylerde içteki köşe = dıştaki köşe − aradaki boşluk.
+enum Radius {
+    /// Rozet, küçük simge düğmesi.
+    static let s: CGFloat = 6
+    /// Düğme, satır vurgusu, giriş alanı.
+    static let m: CGFloat = 8
+    /// Grup ve seçim kartı.
+    static let l: CGFloat = 12
+    /// Durum kartı.
+    static let xl: CGFloat = 16
+}
+
+/// Ölçüler. Eski adlar korunur (sunucu penceresi bunları kullanır); yeni bileşenler `Space` ve `Radius` kullanır.
 enum Metrics {
-    static let panelWidth: CGFloat = 340
-    static let outerPadding: CGFloat = 14
-    static let cardPadding: CGFloat = 12
-    static let radius: CGFloat = 10
+    static let panelWidth: CGFloat = 360
+    static let outerPadding: CGFloat = Space.l
+    static let cardPadding: CGFloat = Space.m
+    static let radius: CGFloat = Radius.l
     static let iconSquare: CGFloat = 40
-    static let rowHeight: CGFloat = 40
-    static let minTarget: CGFloat = 24
-    static let sectionSpacing: CGFloat = 12
+    static let rowHeight: CGFloat = 44
+    /// Simge düğmelerinin en küçük tıklama alanı.
+    static let minTarget: CGFloat = 28
+    static let sectionSpacing: CGFloat = Space.m
+    /// Durum kartındaki büyük simge.
+    static let statusIcon: CGFloat = 48
+    /// Pencere içerik genişliği.
+    static let windowWidth: CGFloat = 460
 }
 
-/// Sistem renklerinden türeyen anlamlı renkler. Gradyan ve gölge kullanılmaz.
+// MARK: Renkler
+
+extension NSColor {
+    /// Açık/koyu temaya göre değişen sistem rengi.
+    convenience init(_ themed: ThemedColor) {
+        self.init(name: nil) { appearance in
+            let value = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? themed.dark : themed.light
+            return NSColor(srgbRed: value.red, green: value.green, blue: value.blue, alpha: 1)
+        }
+    }
+}
+
 extension Color {
-    private static func dynamic(_ light: @escaping () -> NSColor, dark: @escaping () -> NSColor) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark() : light()
-        })
+    init(_ themed: ThemedColor) {
+        self.init(nsColor: NSColor(themed))
     }
 
-    /// İkincil metin. Sistemin `secondaryLabelColor` değeri açık temada 4,5:1'in altında kalır (≈3,9:1);
-    /// açık temada etiket renginin daha yoğun bir tonu kullanılır, koyu temada sistem rengi (≈5,9:1).
-    static let secondaryText = dynamic(
-        { NSColor.labelColor.withAlphaComponent(0.68) },
-        dark: { NSColor.secondaryLabelColor }
-    )
+    // Yüzeyler
+    /// Panel ve pencere zemini.
+    static let canvas = Color(Palette.canvas)
+    /// Grup ve kart yüzeyi.
+    static let surface = Color(Palette.surface)
+    static let surfaceHover = Color(Palette.surfaceHover)
+    /// Denetim çerçevesi.
+    static let controlBorder = Color(Palette.border)
 
-    /// Kart ve grup zemini.
-    static let groupFill = Color(nsColor: .controlBackgroundColor)
+    // Metin
+    static let textPrimary = Color(Palette.textPrimary)
+    /// İkincil metin; her yüzeyde ≥4,5:1 (PaletteContrastTests).
+    static let secondaryText = Color(Palette.textSecondary)
+
+    // Düğmeler
+    static let primaryFill = Color(Palette.primaryFill)
+    static let primaryLabel = Color(Palette.primaryText)
+    static let secondaryFill = Color(Palette.secondaryFill)
+    static let destructiveFill = Color(Palette.destructiveFill)
+    static let destructiveLabel = Color(Palette.destructiveText)
+    static let focusRing = Color(Palette.focusRing)
+
+    // Durum simgeleri
+    static let toneGood = Color(Palette.good)
+    static let toneWarning = Color(Palette.warning)
+    static let toneDanger = Color(Palette.danger)
+    static let toneProgress = Color(Palette.progress)
+
+    /// Kart ve grup zemini (eski ad).
+    static let groupFill = surface
     /// İnce çerçeve ve ayraç.
-    static let hairline = Color(nsColor: .separatorColor)
+    static let hairline = Color(Palette.hairline)
 
-    /// Durum simgesi rengi. Açık temada sistem yeşili/turuncusu simge için 3:1'in altında kalır; biraz koyulaştırılır.
+    /// Eski ad: durum simgesi rengi. Sistem rengi yerine belirteçteki karşılığı döner.
     static func statusIcon(_ base: NSColor) -> Color {
-        dynamic({ base.blended(withFraction: 0.3, of: .black) ?? base }, dark: { base })
+        switch base {
+        case .systemGreen: return .toneGood
+        case .systemOrange, .systemYellow: return .toneWarning
+        case .systemRed: return .toneDanger
+        case .systemBlue: return .toneProgress
+        default: return .secondaryText
+        }
     }
+
+    /// Eski ad: belirgin düğme zemini.
+    static let prominentFill = primaryFill
 }
 
-/// Belirgin düğme zemini: sistem vurgu rengi, beyaz yazıyla en az 4,5:1 olana dek koyulaştırılır
-/// (sistemin varsayılan mavisi beyazla ≈4,0:1 verir).
-extension Color {
-    static let prominentFill = dynamic(
-        { prominentFill(for: .aqua) },
-        dark: { prominentFill(for: .darkAqua) }
-    )
+/// Durum kartının dolu zemin renkleri (SwiftUI karşılığı).
+struct CardColors {
+    let fill: Color
+    let text: Color
+    let secondary: Color
 
-    private static func prominentFill(for name: NSAppearance.Name) -> NSColor {
-        var base = NSColor.controlAccentColor
-        NSAppearance(named: name)?.performAsCurrentDrawingAppearance {
-            base = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? base
-        }
-        guard let accent = base.usingColorSpace(.sRGB) else { return base }
-        var fraction: CGFloat = 0
-        var result = accent
-        while contrastWithWhite(result) < 4.5, fraction < 0.7 {
-            fraction += 0.05
-            result = accent.blended(withFraction: fraction, of: .black) ?? accent
-        }
-        return result
+    init(_ palette: StatusFill) {
+        fill = Color(palette.fill)
+        text = Color(palette.text)
+        secondary = Color(palette.secondary)
     }
 
-    private static func contrastWithWhite(_ color: NSColor) -> Double {
-        guard let rgb = color.usingColorSpace(.sRGB) else { return 21 }
-        func channel(_ value: CGFloat) -> Double {
-            let v = Double(value)
-            return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
-        }
-        let luminance = 0.2126 * channel(rgb.redComponent) + 0.7152 * channel(rgb.greenComponent) + 0.0722 * channel(rgb.blueComponent)
-        return 1.05 / (luminance + 0.05)
-    }
+    static let good = CardColors(Palette.cardGood)
+    static let progress = CardColors(Palette.cardProgress)
+    static let neutral = CardColors(Palette.cardNeutral)
+    static let danger = CardColors(Palette.cardDanger)
+    static let warning = CardColors(Palette.cardWarning)
 }
 
-/// Hareketi Azalt açıkken animasyon yok; değilse 200 ms'nin altında ease-out.
+// MARK: Yazı
+
+/// Yazı ölçeği: SF, en küçük 11 pt. Rakamlar sayaçlarda sabit genişlikte.
+extension Font {
+    /// Pencerelerin büyük başlığı.
+    static let windowTitle = Font.system(size: 22, weight: .bold)
+    /// Durum kartının başlığı (uzaktan okunur).
+    static let statusTitle = Font.system(size: 23, weight: .bold)
+    /// Kart altı ve boş durum başlığı.
+    static let headline15 = Font.system(size: 15, weight: .semibold)
+    /// Grup başlığı.
+    static let sectionTitle = Font.system(size: 12, weight: .semibold)
+    /// Satır başlığı.
+    static let rowTitle = Font.system(size: 13, weight: .medium)
+    static let body13 = Font.system(size: 13)
+    static let caption12 = Font.system(size: 12)
+    static let caption11 = Font.system(size: 11, weight: .medium)
+    /// Süre ve sayaç değerleri.
+    static let statValue = Font.system(size: 16, weight: .semibold).monospacedDigit()
+}
+
+// MARK: Hareket
+
+/// Durum değişimi ≤250 ms ease-out; basma 120 ms. Hareketi Azalt açıksa animasyon yok.
+enum Motion {
+    static let stateChange = Animation.easeOut(duration: 0.22)
+    static let press = Animation.easeOut(duration: 0.12)
+}
+
 extension Animation {
-    static let quick = Animation.easeOut(duration: 0.12)
+    static let quick = Motion.press
 }
 
 extension View {
     func quickAnimation<V: Equatable>(_ reduceMotion: Bool, value: V) -> some View {
         animation(reduceMotion ? nil : .quick, value: value)
+    }
+
+    /// Durum geçişi (zemin rengi, simge). Hareketi Azalt açıkken anında değişir.
+    func stateAnimation<V: Equatable>(_ reduceMotion: Bool, value: V) -> some View {
+        animation(reduceMotion ? nil : Motion.stateChange, value: value)
     }
 }
 

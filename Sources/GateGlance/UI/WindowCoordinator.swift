@@ -1,4 +1,5 @@
 import AppKit
+import GateGlanceCore
 import SwiftUI
 
 /// Profil ve ayar pencerelerini açar. Uygulama menü çubuğu uygulaması olduğundan pencereler öne getirilir.
@@ -90,6 +91,8 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
         window.title = title
         window.styleMask = [.titled, .closable]
         window.isReleasedWhenClosed = false
+        // Pencere zemini panelle aynı belirteç; gruplar bunun üstünde `Color.surface` ile durur.
+        window.backgroundColor = NSColor(Palette.canvas)
         window.delegate = self
         return window
     }
