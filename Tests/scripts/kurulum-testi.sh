@@ -6,7 +6,7 @@
 #   ./Tests/scripts/kurulum-testi.sh
 #
 # Gerekenler: dist/GateGlance.app (./build.sh ile; GG_TEST_APP ile başka yol verilebilir), clang, swiftc, expect.
-# Tek bölüm denemek için: GG_TEST_ONLY=<işlev adı sonu> (örn. GG_TEST_ONLY=geri_alma).
+# Yalnız bazı bölümler için: GG_TEST_ONLY="<işlev adı sonu> ..." (örn. GG_TEST_ONLY="geri_alma kaldirma").
 set -uo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export LC_ALL=C
@@ -189,6 +189,9 @@ SWSON
 build_sleeper() {
     printf '#include <unistd.h>\nint main(void){sleep(120);return 0;}\n' >"$T/sleeper.c"
     clang -o "$T/sleeper" "$T/sleeper.c" || { echo "sleeper derlenemedi"; exit 2; }
+    # Çocuğu hemen çıkar, ebeveyn beklemez: çocuk zombi kalır (ps'te var, lsof yolunu okuyamaz). Çocuğun pid'ini yazar.
+    printf '#include <stdio.h>\n#include <unistd.h>\nint main(void){pid_t c=fork();if(c==0)_exit(0);printf("%%d\\n",(int)c);fflush(stdout);sleep(120);return 0;}\n' >"$T/zombi.c"
+    clang -o "$T/zombi" "$T/zombi.c" || { echo "zombi derlenemedi"; exit 2; }
 }
 
 # --- Çalıştırma yardımcıları --------------------------------------------------------------------------------------
@@ -248,6 +251,7 @@ stop_child() {
 }
 
 alive() { kill -0 "$1" 2>/dev/null; }
+wait_gone() { local n=0; while alive "$1" && [ "$n" -lt 40 ]; do sleep 0.05; n=$((n + 1)); done; }
 
 # =====================================================================================================================
 t_betik_sozdizimi() {
@@ -733,6 +737,97 @@ t_acik_tunel() {
     stop_child "$ext"
 }
 
+t_kaldirma_tunel() {
+    section "Kaldırmada tünel denetimi (onay ve durdurma sırasında)"
+    local r tool before raced hook
+    r="$(new_root kaldirtunel)"
+    install "$r" "$APP"
+    eq "kurulum" 0 "$RC"
+    tool="$r$TOOL_L/openfortivpn"
+
+    # Onay beklenirken tünel açılırsa: servis durdurulmadan hemen önce yeniden bakılır, hiçbir şey silinmez.
+    before="$(snap "$r")"
+    rm -f "$T/kaldir-yaris.pid"
+    OUT="$(/usr/bin/expect -f "$T/tunel-yanit.exp" "$tool" "$T/kaldir-yaris.pid" "$KALDIR" --deneme-koku "$r" --uygulamayi-koru 2>&1 </dev/null)"
+    RC=$?
+    raced=""
+    [ -f "$T/kaldir-yaris.pid" ] && raced="$(tr -cd '0-9' <"$T/kaldir-yaris.pid")"
+    if [ -n "$raced" ]; then CHILDREN="$CHILDREN $raced"; ok "onay sırasında tünel açıldı (pid $raced)"; else bad "onay sırasında tünel açılamadı" "$OUT"; fi
+    eq "onay sırasında açılan tünelde kaldırma durur" 1 "$RC"
+    has "ileti: onay beklenirken açıldı" "$OUT" "Onay beklenirken"
+    has "ileti: VPN'i kapatın (onay yarışı)" "$OUT" "VPN'i kapatın"
+    hasnt "servis durdurulmadı" "$OUT" "launchctl bootout"
+    eq "onay yarışında hiçbir şey silinmedi" "$before" "$(snap "$r")"
+    if [ -n "$raced" ]; then
+        alive "$raced" && ok "onay yarışındaki tünel yaşıyor" || bad "onay yarışındaki tünel öldü"
+        kill "$raced" 2>/dev/null
+        wait_gone "$raced"
+    fi
+
+    # Servis durdurulurken tünel açılırsa (kanca bootout'tan sonra açar): servis geri başlatılır, hiçbir şey silinmez.
+    # Ayrı kök: önceki bölüm başarısız olup silmiş olsa da bu bölüm kendi başına sınanır.
+    r="$(new_root kaldirdurdur)"
+    install "$r" "$APP"
+    eq "kurulum (durdurma yarışı)" 0 "$RC"
+    tool="$r$TOOL_L/openfortivpn"
+    hook="$T/durdurma-kancasi.sh"
+    printf '#!/bin/sh\n"%s" -c /nonexistent >/dev/null 2>&1 </dev/null &\necho $! >"%s"\nsleep 0.3\n' "$tool" "$T/durdurma.pid" >"$hook"
+    chmod 700 "$hook"
+    rm -f "$T/durdurma.pid"
+    before="$(snap "$r")"
+    uninstall "$r" --uygulamayi-koru --deneme-durdurmada "$hook"
+    raced=""
+    [ -f "$T/durdurma.pid" ] && raced="$(tr -cd '0-9' <"$T/durdurma.pid")"
+    if [ -n "$raced" ]; then CHILDREN="$CHILDREN $raced"; ok "durdurma sırasında tünel açıldı (pid $raced)"; else bad "durdurma sırasında tünel açılamadı" "$OUT"; fi
+    eq "durdurma sırasında açılan tünelde kaldırma durur" 1 "$RC"
+    has "ileti: durdurulurken açıktı" "$OUT" "Servis durdurulurken"
+    has "servis geri başlatıldı" "$OUT" "[deneme] launchctl bootstrap system $r/Library/LaunchDaemons/$LABEL.plist"
+    hasnt "dosya silinmedi (çıktı)" "$OUT" "silindi:"
+    eq "durdurma yarışında hiçbir şey silinmedi" "$before" "$(snap "$r")"
+    if [ -n "$raced" ]; then
+        alive "$raced" && ok "durdurma yarışındaki tünel yaşıyor" || bad "durdurma yarışındaki tünel öldü"
+        kill "$raced" 2>/dev/null
+        wait_gone "$raced"
+    fi
+
+    # Kanca yalnız deneme kipinde: sudo'suz gerçek çalıştırmada seçenek reddedilir (önce seçenek denetlenir).
+    OUT="$("$KALDIR" --deneme-durdurmada "$hook" 2>&1 </dev/null)"; RC=$?
+    eq "--deneme-durdurmada denemesiz reddedilir" 2 "$RC"
+
+    # Tünel kapanınca kaldırma sürer.
+    uninstall "$r" --uygulamayi-sil
+    eq "tünel kapanınca kaldırma sürer" 0 "$RC"
+}
+
+t_okunamayan_kayit() {
+    section "Kayıttaki süreç yaşıyor ama yolu okunamıyor"
+    local r zparent zpid before n=0
+    r="$(new_root okunamaz)"
+    install "$r" "$APP"
+    eq "kurulum" 0 "$RC"
+    "$T/zombi" >"$T/zombi.pid" 2>/dev/null &
+    zparent=$!
+    CHILDREN="$CHILDREN $zparent"
+    while [ ! -s "$T/zombi.pid" ] && [ "$n" -lt 50 ]; do sleep 0.05; n=$((n + 1)); done
+    zpid="$(tr -cd '0-9' <"$T/zombi.pid")"
+    if [ -n "$zpid" ] && /bin/ps -p "$zpid" -o pid= >/dev/null 2>&1; then ok "kayıttaki süreç var (zombi, pid $zpid)"; else bad "zombi süreç hazırlanamadı"; fi
+    "$DECODER" pid "$r$SUPPORT_L/tunnel.pid" "$zpid" "$r$TOOL_L/openfortivpn"
+    chmod 600 "$r$SUPPORT_L/tunnel.pid"
+    before="$(snap "$r")"
+    install "$r" "$APP_NEW"
+    eq "yolu okunamayan kayıtlı süreçte güncelleme durur" 1 "$RC"
+    has "güncelleme iletisi nedeni söyler" "$OUT" "yolu okunamadı"
+    eq "güncelleme reddedilince değişiklik yok" "$before" "$(snap "$r")"
+    uninstall "$r" --uygulamayi-koru
+    eq "yolu okunamayan kayıtlı süreçte kaldırma durur" 1 "$RC"
+    has "kaldırma iletisi nedeni söyler" "$OUT" "yolu okunamadı"
+    eq "kaldırma reddedilince değişiklik yok" "$before" "$(snap "$r")"
+    stop_child "$zparent"
+    # Süreç gidince kayıt engel değil.
+    uninstall "$r" --uygulamayi-sil
+    eq "süreç gidince kaldırma sürer" 0 "$RC"
+}
+
 t_hak_denetimi() {
     section "Yardımcının hak denetimi (--hak-denetle)"
     local r r2 right d="$T/hak-denetim" before rc
@@ -1109,10 +1204,11 @@ EXPSON
 
 T0=$(date +%s)
 if [ -n "${GG_TEST_ONLY:-}" ]; then
-    "t_$GG_TEST_ONLY"
+    for fn in $GG_TEST_ONLY; do "t_$fn"; done
 else
     for fn in t_betik_sozdizimi t_sabitler t_temiz_kurulum t_guncelleme t_eski_surum t_eksik_forti t_bozuk_imza t_sembolik_bag \
-        t_geri_alma t_hak_tanimi t_hak_denetimi t_servis_kararliligi t_surum_denetimi t_acik_tunel t_kaldirma t_bosluklu_yol \
+        t_geri_alma t_hak_tanimi t_hak_denetimi t_servis_kararliligi t_surum_denetimi t_acik_tunel t_kaldirma_tunel \
+        t_okunamayan_kayit t_kaldirma t_bosluklu_yol \
         t_etkilesim t_gercek_sistem; do
         "$fn"
     done

@@ -396,6 +396,37 @@ final class TunnelControllerTests: XCTestCase {
         XCTAssertTrue(gone)
     }
 
+    /// Kendi tüneli açıkken sonradan açılan dış openfortivpn: durum açık kalır, uyarı işareti yanar; dış süreç kapanınca
+    /// işaret kalkar. Liste alınamazsa işaret uydurulmaz, olduğu gibi kalır.
+    func testExternalAppearingWhileOwnTunnelIsOnWarnsWithoutChangingState() async throws {
+        await controller.start()
+        try await connectAndWaitOn()
+        let pid = await controller.trackedProcessID()
+        scanner.set([4_000_010])
+        let warned = await waitForStatus(controller) { $0.externalAlongside }
+        XCTAssertTrue(warned, "kendi tüneli açıkken açılan dış VPN görülmeli")
+        let during = await controller.status()
+        XCTAssertTrue(during.state.isOn, "kendi tünelin durumu bozulmaz: \(during)")
+        XCTAssertEqual(during.profileID, id)
+        let stillTracked = await controller.trackedProcessID()
+        XCTAssertEqual(stillTracked, pid)
+
+        scanner.fail()
+        await controller.refresh()
+        let unknown = await controller.status()
+        XCTAssertTrue(unknown.externalAlongside, "liste alınamadı: uyarı kalkmaz")
+        scanner.fail(false)
+
+        scanner.set([])
+        let cleared = await waitForStatus(controller) { !$0.externalAlongside }
+        XCTAssertTrue(cleared)
+        let after = await controller.status()
+        XCTAssertTrue(after.state.isOn)
+
+        await controller.disconnect()
+        await waitOff()
+    }
+
     // MARK: Süreç bilgisi okunamadığında (bilinmiyorsa reddet)
 
     /// Süreç listesi alınamazsa bağlanma reddedilir: hiçbir süreç başlatılmaz, dosya yazılmaz, durum değişmez.
@@ -490,6 +521,40 @@ final class TunnelControllerTests: XCTestCase {
         let off = await eventually { await sighted.status() == .off }
         XCTAssertTrue(off)
         XCTAssertTrue(TestProcesses.isGone(pid))
+    }
+
+    /// Açılışta kimlik geçici olarak okunamazsa kendi tünelimiz "dışarıdan açık" görünür. pid kaydı durduğu için
+    /// yoklamada sahiplenme yeniden denenir; tünel sahiplenilir ve uygulamadan kapatılabilir.
+    func testAdoptionIsRetriedOnTickAfterTransientIdentityError() async throws {
+        try await connectAndWaitOn()
+        let pid = Int32(try XCTUnwrap(root.observed()?["pid"] as? Int))
+        await controller.shutdown()
+
+        // Üretim tarayıcısı kendi tünelimizi de openfortivpn olarak listeler.
+        scanner.set([pid])
+        let inspector = FlakyInspector(unreadable: true)
+        let second = makeController(inspector: inspector)
+        extraControllers.append(second)
+        await second.start()
+        let blind = await second.status()
+        XCTAssertEqual(blind.state, .external, "kimlik okunamadı: sahiplenilmedi")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.paths.pidFile.path))
+
+        inspector.unreadable = false
+        let adopted = await eventually { await second.trackedProcessID() == pid }
+        XCTAssertTrue(adopted, "kayıt durduğu için yoklamada yeniden denenmeli")
+        let on = await waitForStatus(second) { $0.state.isOn }
+        XCTAssertTrue(on)
+        let status = await second.status()
+        XCTAssertEqual(status.profileID, id)
+        XCTAssertFalse(status.externalAlongside, "kendi süreci dış sayılmaz")
+
+        scanner.set([])
+        await second.disconnect()
+        let off = await eventually { await second.status() == .off }
+        XCTAssertTrue(off, "sahiplenilen tünel uygulamadan kapatılabilmeli")
+        XCTAssertTrue(TestProcesses.isGone(pid))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.paths.pidFile.path))
     }
 
     /// Sahiplenilmiş tünelin kimliği yoklamada okunamazsa "kapandı" denmez ve kayıt silinmez.

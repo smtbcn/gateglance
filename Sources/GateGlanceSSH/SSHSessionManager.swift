@@ -17,7 +17,7 @@ public struct SSHSessionConfiguration: Sendable {
     public var sshKeyscanPath = "/usr/bin/ssh-keyscan"
     /// `hazirla`nın ana bağlantıyı en çok bekleyeceği süre.
     public var openTimeout: TimeInterval = 20
-    /// Üretilen ayar dosyasının diskte kalma süresi.
+    /// Üretilen ayar dosyasının diskte kalma süresi. Aynı ad için yanıt bekleyen `hazirla` varken dolsa da silinmez.
     public var runFileLifetime: TimeInterval = 10
 
     public init(layout: SSHRunLayout, ggSSHPath: String, sshConfigPath: String, homeDirectory: String, codeIdentity: GGSSHCodeIdentity) {
@@ -96,6 +96,9 @@ public actor SSHSessionManager: SSHSessionService {
     private var socketServer: GGSocketServer?
     private var observers: [UUID: AsyncStream<[UUID: SSHSessionState]>.Continuation] = [:]
     private var runFileStamps: [String: Int] = [:]
+    /// Ana bağlantıyı bekleyen `hazirla` sayısı (ada göre). Bekleyen varken ayar dosyası süresi dolsa da silinmez:
+    /// gg-ssh yanıt beklerken (en çok 40 sn) yer tutucu diskte kalır.
+    private var pendingPrepares: [String: Int] = [:]
     private var counter = 0
     private let fingerprintKey = SymmetricKey(size: .bits256)
     /// Sürmekte olan açılışların numarası; `close(id:)` numarayı iptal kümesine koyar.
@@ -132,14 +135,19 @@ public actor SSHSessionManager: SSHSessionService {
         let process: SSHProcessIdentity
         let kind: AskpassVerifier.PromptKind
         let secret: Secret?
+        /// İstemin başında beklenen kullanıcı ve sunucu adları (`HostKeyAlias` ve adres).
+        let user: String
+        let hosts: [String]
         var remaining: Int
         var delivered = false
         var verificationFailed = false
 
-        init(process: SSHProcessIdentity, kind: AskpassVerifier.PromptKind, secret: Secret?) {
+        init(process: SSHProcessIdentity, kind: AskpassVerifier.PromptKind, secret: Secret?, user: String = "", hosts: [String] = []) {
             self.process = process
             self.kind = kind
             self.secret = secret
+            self.user = user
+            self.hosts = hosts
             remaining = secret == nil ? 0 : 1
         }
     }
@@ -267,9 +275,11 @@ public actor SSHSessionManager: SSHSessionService {
     // MARK: Bağlayıcı
 
     public nonisolated var connector: SSHConfigConnector {
+        // Denetimde `${HOME}` uygulamanın ev klasörüdür (ssh `~`'yi de böyle açar); SSH_AUTH_SOCK uygulamanın ortamından.
         SSHConfigConnector(
             configPath: configuration.sshConfigPath, ggSSHPath: configuration.ggSSHPath,
-            runDirectory: configuration.layout.runDirectory, sshPath: configuration.sshPath
+            runDirectory: configuration.layout.runDirectory, sshPath: configuration.sshPath,
+            environment: SSHConfigConnector.ownEnvironment().merging(["HOME": configuration.homeDirectory]) { _, home in home }
         )
     }
 
@@ -304,11 +314,14 @@ public actor SSHSessionManager: SSHSessionService {
             return false
         }
         if let immediate = immediateConfig(for: entry) { return writeRun(entry.server, immediate) }
-        // Şifresiz, ana bağlantı yok: yer tutucu "kapalı" ayar yazılır, gg-ssh'e "bekle" denir. Yanıt gelmese de
-        // ssh yer tutucuyu okur ve kullanıcının anahtarlarıyla yedek girişe düşmez.
+        // Şifresiz, ana bağlantı yok: yer tutucu "kapalı" ayar yazılır, gg-ssh'e "bekle" denir. Yer tutucu yanıt
+        // yazılana kadar silinmez; gg-ssh'in süresi dolsa da ssh onu okur ve kullanıcının ayarına düşmez.
+        pendingPrepares[alias, default: 0] += 1
         _ = writeRun(entry.server, .closed(.timeout))
         wait()
         let result = await ensureMaster(entry)
+        pendingPrepares[alias, default: 1] -= 1
+        if pendingPrepares[alias] == 0 { pendingPrepares[alias] = nil }
         guard running, let current = entries.first(where: { $0.id == entry.id }), current.server.alias == alias else {
             removeRunFile(alias: alias)
             return false
@@ -368,7 +381,8 @@ public actor SSHSessionManager: SSHSessionService {
     }
 
     private func expireRunFile(alias: String, stamp: Int) {
-        guard runFileStamps[alias] == stamp else { return }
+        // Bekleyen hazirla varken dosya kalır; son yanıt yeni dosya ve yeni süreyle yazılır.
+        guard runFileStamps[alias] == stamp, pendingPrepares[alias] == nil else { return }
         removeRunFile(alias: alias)
     }
 
@@ -550,7 +564,10 @@ public actor SSHSessionManager: SSHSessionService {
         }
         masterSpawnCount += 1
         track(process, kind: "ana", path: controlPath)
-        attempts[nonce] = AskpassAttempt(process: process.identity, kind: .password, secret: password)
+        attempts[nonce] = AskpassAttempt(
+            process: process.identity, kind: .password, secret: password, user: server.username,
+            hosts: [SSHRunLayout.hostKeyAlias(for: server.id), server.host]
+        )
         // Ajan bu ana kadar bağlantı kabul etmedi; yalnız bu süreç yanıt alır.
         agent?.allow(process.identity)
 
@@ -652,7 +669,8 @@ public actor SSHSessionManager: SSHSessionService {
             attempt.remaining = 0
             return nil
         }
-        guard attempt.remaining > 0, AskpassVerifier.classify(prompt) == attempt.kind, let secret = attempt.secret else {
+        guard attempt.remaining > 0, AskpassVerifier.classify(prompt, user: attempt.user, hosts: attempt.hosts) == attempt.kind,
+              let secret = attempt.secret else {
             attempt.remaining = 0
             return nil
         }

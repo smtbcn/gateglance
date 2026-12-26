@@ -6,7 +6,9 @@
 # Kaldırılanlar: LaunchDaemon servisi ve tanımı, root'a ait araç klasörü (openfortivpn kopyası, kütüphaneler,
 # CA paketi, yardımcı ikilisi), client.json, tunnel.log, tunnel.pid, run/ klasörü ve onay hakkı.
 # Kasa (vault.bin) ve anahtarı (vault.key) yalnız --kasayi-sil ile silinir. /Applications/GateGlance.app
-# silinmeden önce sorulur. Yardımcı bir VPN tüneli tutuyorsa betik durur; önce VPN'i GateGlance'ten kapatın.
+# silinmeden önce sorulur. Yardımcı bir VPN tüneli tutuyorsa betik durur; önce VPN'i GateGlance'ten kapatın. Tünel
+# onaydan önce, servis durdurulmadan hemen önce ve durdurulduktan sonra yeniden denetlenir; son bakışta bulunursa servis
+# geri başlatılır ve hiçbir şey silinmez.
 # GateGlance dışında açılmış VPN'e dokunulmaz.
 #
 # Seçenekler:
@@ -16,6 +18,9 @@
 #   --evet                Genel onay sorusunu atlar (uygulama sorusu bayraksızsa yine sorulur).
 #   --deneme-koku <dizin> sudo'suz deneme: o dizinin altında çalışır; launchctl, authorizationdb ve chown
 #                         adımlarını yalnız yazdırır. root olarak çalıştırılırsa reddedilir.
+#   --deneme-durdurmada <komut>
+#                         (yalnız --deneme-koku ile) Servis durdurulurken (bootout yazdırıldıktan sonra) komutu
+#                         çalıştırır; durdurma sırasında açılan tüneli denemek için.
 set -euo pipefail
 
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -40,6 +45,7 @@ DENEME=0
 ASSUME_YES=0
 WIPE_VAULT=0
 APP_MODE="sor"      # sor | sil | koru
+STOP_HOOK=""        # denemede bootout'tan sonra çalışan komut
 FILE_UID=0
 OWN_TUNNELS=""
 EXT_TUNNELS=""
@@ -60,11 +66,13 @@ while [ $# -gt 0 ]; do
         --uygulamayi-koru) APP_MODE="koru" ;;
         --evet) ASSUME_YES=1 ;;
         --deneme-koku) [ $# -ge 2 ] || usage_die "--deneme-koku bir dizin ister."; ROOT="$2"; DENEME=1; shift ;;
+        --deneme-durdurmada) [ $# -ge 2 ] || usage_die "--deneme-durdurmada bir komut ister."; STOP_HOOK="$2"; shift ;;
         --yardim|-h|--help) usage; exit 0 ;;
         *) usage_die "Bilinmeyen seçenek: $1" ;;
     esac
     shift
 done
+[ -z "$STOP_HOOK" ] || [ "$DENEME" -eq 1 ] || usage_die "--deneme-durdurmada yalnız --deneme-koku ile kullanılabilir."
 
 if [ "$DENEME" -eq 1 ]; then
     [ "$("$ID" -u)" -ne 0 ] || die "--deneme-koku root olarak çalıştırılamaz (sudo kullanmayın)."
@@ -134,6 +142,9 @@ proc_path() { # pid -> çalıştırılan ikilinin yolu (okunamazsa boş). lsof A
 
 detect_tunnels() {
     local ours pid_from_file line pid comm path
+    OWN_TUNNELS=""
+    EXT_TUNNELS=""
+    EXT_UNKNOWN=0
     ours="$(resolve "$TOOL_DIR/openfortivpn")"
     if [ -f "$PID_FILE" ] && [ ! -L "$PID_FILE" ]; then
         pid_from_file="$("$PLUTIL" -extract identity.pid raw -o - "$PID_FILE" 2>/dev/null || true)"
@@ -142,7 +153,13 @@ detect_tunnels() {
             *)
                 if [ "$pid_from_file" -gt 1 ]; then
                     path="$(proc_path "$pid_from_file")"
-                    if [ -n "$path" ] && [ "$(resolve "$path")" = "$ours" ]; then OWN_TUNNELS="$pid_from_file"; fi
+                    if [ -n "$path" ]; then
+                        if [ "$(resolve "$path")" = "$ours" ]; then OWN_TUNNELS="$pid_from_file"; fi
+                    elif "$PS" -p "$pid_from_file" -o pid= >/dev/null 2>&1; then
+                        # Kayıttaki süreç yaşıyor ama yolu okunamadı: yardımcının tüneli olabilir, dış sayılmaz.
+                        note "Kayıtlı tünel süreci (pid $pid_from_file) çalışıyor ama yolu okunamadı; yardımcının tüneli sayılıyor."
+                        OWN_TUNNELS="$pid_from_file"
+                    fi
                 fi
                 ;;
         esac
@@ -214,9 +231,17 @@ if [ "$ASSUME_YES" -eq 0 ]; then
 fi
 
 # --- Kaldırma -----------------------------------------------------------------------------------------------------
+# Onay beklenirken tünel açılmış olabilir: servis durdurulmadan hemen önce yeniden bakılır (yardimci-kur.sh gibi).
+detect_tunnels
+if [ -n "$OWN_TUNNELS" ]; then
+    note "Onay beklenirken yardımcı bir VPN tüneli açtı (pid: $OWN_TUNNELS)."
+    note "Önce GateGlance'ten VPN'i kapatın, sonra betiği yeniden çalıştırın. Hiçbir şey silinmedi."
+    exit 1
+fi
 if service_loaded; then
     say "Servis durduruluyor..."
     lc bootout "system/$LABEL" || note "Uyarı: bootout hata verdi (servis zaten durmuş olabilir)."
+    if [ -n "$STOP_HOOK" ]; then "$STOP_HOOK" || true; fi
     if [ "$DENEME" -eq 0 ]; then
         tries=0
         while service_loaded; do
@@ -224,6 +249,19 @@ if service_loaded; then
             if [ "$tries" -ge 15 ]; then note "Uyarı: servis 15 sn içinde yüklü listeden çıkmadı."; PROBLEMS=$((PROBLEMS + 1)); break; fi
             "$SLEEP" 1
         done
+    fi
+    # Son bakış: önceki bakışla durdurma arasında açılan tünel. Varsa servis geri başlatılır (yardımcı tüneli aynı
+    # yoldan yeniden sahiplenir) ve hiçbir şey silinmez.
+    detect_tunnels
+    if [ -n "$OWN_TUNNELS" ]; then
+        note "Servis durdurulurken yardımcının bir VPN tüneli açıktı (pid: $OWN_TUNNELS)."
+        if lc bootstrap system "$PLIST"; then
+            note "Servis yeniden başlatıldı. Hiçbir şey silinmedi."
+        else
+            note "Uyarı: servis yeniden başlatılamadı; elle başlatın: sudo launchctl bootstrap system $PLIST_L"
+        fi
+        note "Önce GateGlance'ten VPN'i kapatın, sonra betiği yeniden çalıştırın."
+        exit 1
     fi
 fi
 

@@ -33,6 +33,7 @@ public struct TunnelMachine: Sendable {
         let before = status.state
         apply(event, at: now)
         if status.state != before { status.closeStuck = false }
+        if !status.state.isActive { status.externalAlongside = false }
         return status
     }
 
@@ -79,12 +80,18 @@ public struct TunnelMachine: Sendable {
             switch status.state {
             case .off, .dropped, .failed:
                 status = TunnelStatus(state: .external, profileID: nil)
-            default:
+            case .connecting, .on, .disconnecting:
+                status.externalAlongside = true  // Kendi tünelin durumu değişmez, yalnız uyarı yanar.
+            case .external:
                 break
             }
 
         case .externalGone:
-            if status.state == .external { status = .off }
+            if status.state == .external {
+                status = .off
+            } else {
+                status.externalAlongside = false
+            }
 
         case .linkLost:
             if status.state.isOn { status.state = .dropped }

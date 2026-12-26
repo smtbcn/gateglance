@@ -295,7 +295,7 @@ final class SSHModel: ObservableObject {
                 case .remove: try await sessions.removeConnector()
                 }
             } catch {
-                connectorError = SSHPresentation.failureText(error, action: action == .install ? .installConnector : .removeConnector)
+                connectorError = SSHConnectorError.displayText(for: error, action: action == .install ? .installConnector : .removeConnector)
             }
             await refreshConnector()
         }

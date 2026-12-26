@@ -444,7 +444,7 @@ final class SSHTestContext {
 
     init(
         codeIdentity: GGSSHCodeIdentity = TestBinaries.ggSSHIdentity, ggSSHPath: String = TestBinaries.ggSSH,
-        sshPath: String = "/usr/bin/ssh", openTimeout: TimeInterval = 10
+        sshPath: String = "/usr/bin/ssh", openTimeout: TimeInterval = 10, runFileLifetime: TimeInterval = 10
     ) throws {
         root = try makeShortTempDirectory("ggs")
         base = root.appendingPathComponent("b")
@@ -458,6 +458,7 @@ final class SSHTestContext {
         )
         configuration.sshPath = sshPath
         configuration.openTimeout = openTimeout
+        configuration.runFileLifetime = runFileLifetime
         self.configuration = configuration
         manager = SSHSessionManager(configuration: configuration, serverService: service)
     }
@@ -571,6 +572,7 @@ final class TestAgent {
 /// Şifre sorma yolunu denemek için sahte `ssh` (zsh). Gerçek ssh gibi askpass'i doğrudan kendi çocuğu olarak çağırır,
 /// yanıtın özetini `beklenen` ile karşılaştırır; doğruysa ControlPath'te dinleyen soket açar ve bekler, değilse
 /// "Permission denied" yazıp çıkar. Şifre argüman, ortam ya da dosyaya girmez (özet boruyla hesaplanır).
+/// İstem gerçek ssh'ınki gibi argümandaki `User` ve `HostKeyAlias`'tan kurulur (`<kullanıcı>@<takma ad>'s password: `).
 /// Klasördeki işaret dosyaları: `bekle` varsa `devam` oluşana kadar bekler; `ikinci` varsa askpass'i ikinci kez çağırır
 /// ve sonucu (`dolu`/`bos`) `ikinci-sonuc`a yazar. Her çağrı pid'ini `cagri`ya ekler, aldığı ortamı `ortam`a yazar
 /// (ortam yalnız uygulamanın kurduğu test değişkenleridir; sızıntı taraması ve saldırgan benzetimi için).
@@ -581,21 +583,26 @@ enum FakeSSH {
     zmodload zsh/zselect || exit 91
     dir=${0:h}
     cp=""
+    user=gguser
+    keyalias=127.0.0.1
     for a in "$@"; do
       case $a in
         (ControlPath=*) cp=${a#ControlPath=} ;;
+        (User=*) user=${a#User=} ;;
+        (HostKeyAlias=*) keyalias=${a#HostKeyAlias=} ;;
       esac
     done
+    prompt="${user}@${keyalias}'s password: "
     print -r -- $$ >> $dir/cagri
     export > $dir/ortam
     if [[ -e $dir/bekle ]]; then
       while [[ ! -e $dir/devam ]]; do zselect -t 2 || :; done
     fi
-    "$SSH_ASKPASS" "gguser@127.0.0.1's password: " | IFS= read -r pw
+    "$SSH_ASKPASS" "$prompt" | IFS= read -r pw
     sum=$(print -rn -- "$pw" | /usr/bin/shasum -a 256)
     pw=""
     if [[ -e $dir/ikinci ]]; then
-      "$SSH_ASKPASS" "gguser@127.0.0.1's password: " | IFS= read -r pw2
+      "$SSH_ASKPASS" "$prompt" | IFS= read -r pw2
       if [[ -n $pw2 ]]; then print dolu >> $dir/ikinci-sonuc; else print bos >> $dir/ikinci-sonuc; fi
       pw2=""
     fi

@@ -31,6 +31,31 @@ final class AskpassTests: XCTestCase {
         }
     }
 
+    /// Ret sözcükleri (allow, confirm...) beklenen kullanıcı adında ya da sunucu adında geçebilir: istemin başında ssh'ın
+    /// yazdığı beklenen `kullanıcı@sunucu` aramaya girmez. İstemin geri kalanı ve beklenmeyen kimlik yine aranır.
+    func testExpectedUserAndHostAreNotSearchedForRefusedWords() {
+        let alias = SSHRunLayout.hostKeyAlias(for: UUID())
+        let hosts = [alias, "confirm.example.com"]
+        XCTAssertEqual(AskpassVerifier.classify("allowance@\(alias)'s password: ", user: "allowance", hosts: hosts), .password)
+        XCTAssertEqual(AskpassVerifier.classify("(allowance@\(alias)) Password:", user: "allowance", hosts: hosts), .password)
+        XCTAssertEqual(AskpassVerifier.classify("ali@confirm.example.com's password: ", user: "ali", hosts: hosts), .password)
+        XCTAssertEqual(AskpassVerifier.classify("Allow.Confirm@\(alias)'s password: ", user: "allow.confirm", hosts: hosts), .password)
+        let refused = [
+            "(allowance@\(alias)) Allow access? password:",
+            "allow allowance@\(alias)'s password:",
+            "confirm@\(alias)'s password: ",
+            "allowance@confirm.other.example's password: ",
+            "allowance@\(alias)x confirm's password: ",
+            "allowance@\(alias)'s confirm password:",
+            "allowance@\(alias) (yes/no/[fingerprint])? password:",
+            "Are you sure you want to continue connecting (yes/no/[fingerprint])? ",
+        ]
+        for prompt in refused {
+            XCTAssertNil(AskpassVerifier.classify(prompt, user: "allowance", hosts: hosts), prompt)
+        }
+        XCTAssertNil(AskpassVerifier.classify("allowance@\(alias)'s password: "), "beklenen kimlik verilmezse istemin tamamı aranır")
+    }
+
     func testRequestParsingRejectsMalformedInput() {
         XCTAssertEqual(GGRequest.parse(Array("hazirla sunucu1".utf8)), .prepare(alias: "sunucu1"))
         XCTAssertNil(GGRequest.parse(Array("hazirla ../x".utf8)))
@@ -121,6 +146,25 @@ final class AskpassTests: XCTestCase {
         XCTAssertEqual(LeakScan.processArgumentsContaining(password), 0)
         XCTAssertEqual(LeakScan.filesContaining(password, under: context.root), 0)
         XCTAssertEqual(LeakScan.filesContaining(password, under: fakeDirectory), 0)
+    }
+
+    /// Kullanıcı adında ret sözcükleri geçse de (ör. "allow.confirm") şifre ssh'ın gerçek istemine verilir.
+    func testUsernameContainingRefusedWordsStillGetsPassword() async throws {
+        fakeDirectory = try makeShortTempDirectory("ggfake")
+        let fake = try FakeSSH.install(in: fakeDirectory, expectedPassword: password)
+        addTeardownBlock { [fakeDirectory] in try? FileManager.default.removeItem(at: fakeDirectory!) }
+        context = try SSHTestContext(sshPath: fake, openTimeout: 8)
+        var record = context.passwordlessServer()
+        record.username = "allow.confirm"
+        let server = context.service.add(record, password: password)
+        try await context.manager.start()
+
+        let result = runGGSSH(["hazirla", "sunucu1"], environment: ggEnvironment)
+        XCTAssertEqual(result.status, 0, result.stderr)
+        let state = await context.manager.currentState(for: server.id)
+        XCTAssertEqual(state, .open)
+        let answers = await context.manager.askpassAnswers
+        XCTAssertEqual(answers, 1)
     }
 
     func testWrongPasswordIsNotRetriedUntilSecretChanges() async throws {

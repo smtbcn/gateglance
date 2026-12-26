@@ -376,7 +376,13 @@ detect_tunnels() {
             *)
                 if [ "$pid_from_file" -gt 1 ]; then
                     path="$(proc_path "$pid_from_file")"
-                    if [ -n "$path" ] && [ "$(resolve "$path")" = "$ours" ]; then OWN_TUNNELS="$pid_from_file"; fi
+                    if [ -n "$path" ]; then
+                        if [ "$(resolve "$path")" = "$ours" ]; then OWN_TUNNELS="$pid_from_file"; fi
+                    elif "$PS" -p "$pid_from_file" -o pid= >/dev/null 2>&1; then
+                        # Kayıttaki süreç yaşıyor ama yolu okunamadı: yardımcının tüneli olabilir, dış sayılmaz.
+                        note "Kayıtlı tünel süreci (pid $pid_from_file) çalışıyor ama yolu okunamadı; yardımcının tüneli sayılıyor."
+                        OWN_TUNNELS="$pid_from_file"
+                    fi
                 fi
                 ;;
         esac

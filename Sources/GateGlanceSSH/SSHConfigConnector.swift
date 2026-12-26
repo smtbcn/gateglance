@@ -14,6 +14,8 @@ public enum SSHConnectorError: Error, Equatable, Sendable {
     case invalidPath
     /// Sonuç `ssh -G` denetiminden geçmedi: dosya yazılmadı.
     case validationFailed
+    /// Ayar, denetimde değeri olmayan bir ortam değişkeni kullanıyor (`${AD}`): dosya yazılmadı.
+    case undefinedVariable(String)
     case io(String)
 
     public var message: String {
@@ -24,6 +26,9 @@ public enum SSHConnectorError: Error, Equatable, Sendable {
         case .unreadable: return "~/.ssh/config okunamadı."
         case .invalidPath: return "Uygulama yolu ssh ayarına yazılamayacak karakterler içeriyor."
         case .validationFailed: return "Değişiklik sonrası ssh ayarı geçersiz olurdu; dosya değiştirilmedi."
+        case .undefinedVariable(let name):
+            return "~/.ssh/config ${\(name)} kullanıyor; denetimde bu değişkenin değeri yok, dosya değiştirilmedi. "
+                + "GateGlance denetime yalnız HOME ve SSH_AUTH_SOCK değerlerini geçirir."
         case .io(let detail): return "~/.ssh/config yazılamadı: \(detail)"
         }
     }
@@ -44,12 +49,24 @@ public struct SSHConfigConnector: Sendable {
     public let ggSSHPath: String
     public let runDirectory: String
     public var sshPath: String
+    /// `ssh -G` denetimine geçen değişkenler; yalnız HOME ve SSH_AUTH_SOCK kullanılır.
+    public var environment: [String: String]
 
-    public init(configPath: String, ggSSHPath: String, runDirectory: String, sshPath: String = "/usr/bin/ssh") {
+    public init(configPath: String, ggSSHPath: String, runDirectory: String, sshPath: String = "/usr/bin/ssh",
+                environment: [String: String] = SSHConfigConnector.ownEnvironment()) {
         self.configPath = configPath
         self.ggSSHPath = ggSSHPath
         self.runDirectory = runDirectory
         self.sshPath = sshPath
+        self.environment = environment
+    }
+
+    /// Denetime geçebilen değişkenler.
+    static let passedVariables = ["HOME", "SSH_AUTH_SOCK"]
+
+    /// Uygulamanın kendi HOME ve SSH_AUTH_SOCK değerleri (başka değişken yok).
+    public static func ownEnvironment() -> [String: String] {
+        ProcessInfo.processInfo.environment.filter { passedVariables.contains($0.key) }
     }
 
     /// `ssh -G` denetiminde kullanılan, hiçbir kayda uymayan ad.
@@ -310,7 +327,7 @@ public struct SSHConfigConnector: Sendable {
             throw SSHConnectorError.io("denetim dosyası yazılamadı")
         }
         defer { unlink(temp) }
-        guard runConfigCheck(["-G", "-F", temp, Self.probeHost]) != nil else { throw SSHConnectorError.validationFailed }
+        _ = try runConfigCheck(["-G", "-F", temp, Self.probeHost])
     }
 
     /// Deneme klasörüne `<deneme adı>.conf` (işaret `HostName`) yazılır; üretimdekiyle aynı biçimde, `gg-ssh` yerine
@@ -337,24 +354,45 @@ public struct SSHConfigConnector: Sendable {
         } catch {
             throw SSHConnectorError.validationFailed
         }
-        guard let output = runConfigCheck(["-G", "-F", config, name]),
-              output.split(separator: "\n").contains(where: { $0 == "hostname " + marker }) else {
+        let output = try runConfigCheck(["-G", "-F", config, name])
+        guard output.split(separator: "\n").contains(where: { $0 == "hostname " + marker }) else {
             throw SSHConnectorError.validationFailed
         }
     }
 
-    /// `ssh <argümanlar>` (yalnız ayrıştırma; bağlanmaz). Çıkış 0 ise birleşik çıktı, değilse nil.
-    private func runConfigCheck(_ arguments: [String]) -> String? {
-        let environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C", "SHELL": "/bin/sh"]
-        guard let (process, _) = try? ChildProcess.spawn(path: sshPath, arguments: arguments, environment: environment) else { return nil }
+    /// `ssh <argümanlar>` (yalnız ayrıştırma; bağlanmaz). Çıkış 0 ise birleşik çıktı. Ortama yalnız uygulamanın HOME ve
+    /// SSH_AUTH_SOCK değerleri eklenir (`${HOME}` kullanan ayar böyle geçer). Başarısızsa ssh değeri olmayan bir değişkeni
+    /// bildirdiyse `undefinedVariable`, değilse `validationFailed` atar.
+    private func runConfigCheck(_ arguments: [String]) throws -> String {
+        var childEnvironment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C", "SHELL": "/bin/sh"]
+        for name in Self.passedVariables {
+            if let value = environment[name], !value.isEmpty { childEnvironment[name] = value }
+        }
+        guard let (process, _) = try? ChildProcess.spawn(path: sshPath, arguments: arguments, environment: childEnvironment) else {
+            throw SSHConnectorError.validationFailed
+        }
         let deadline = Date().addingTimeInterval(10)
         while !process.hasExited, Date() < deadline { usleep(5_000) }
         guard process.hasExited else {
             process.signal(SIGKILL)
-            return nil
+            throw SSHConnectorError.validationFailed
         }
-        guard process.exitCode == 0 else { return nil }
-        return process.outputSnapshot(waitingUpTo: 1)
+        let output = process.outputSnapshot(waitingUpTo: 1)
+        guard process.exitCode == 0 else {
+            if let name = Self.undefinedVariable(in: output) { throw SSHConnectorError.undefinedVariable(name) }
+            throw SSHConnectorError.validationFailed
+        }
+        return output
+    }
+
+    /// ssh'ın "env var ${AD} has no value" satırındaki ad. Yalnız `[A-Za-z0-9_]`, en çok 64 karakter; değilse nil.
+    static func undefinedVariable(in output: String) -> String? {
+        guard let start = output.range(of: "env var ${"),
+              let end = output[start.upperBound...].range(of: "} has no value") else { return nil }
+        let name = output[start.upperBound..<end.lowerBound]
+        guard !name.isEmpty, name.count <= 64,
+              name.unicodeScalars.allSatisfy({ $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "_") }) else { return nil }
+        return String(name)
     }
 
     private func writeBackup(_ data: Data, of path: String) throws -> String {
@@ -390,5 +428,19 @@ public struct SSHConfigConnector: Sendable {
             return candidate
         }
         throw SSHConnectorError.io("yedek adı bulunamadı")
+    }
+}
+
+extension SSHConnectorError {
+    /// Ayarlardaki hata metni: nedeni belli olan hata kendi iletisini gösterir; okuma/yazma sorunlarında ve bilinmeyen
+    /// hatada genel metin ("yazılabilir mi?") kalır.
+    public static func displayText(for error: Error, action: SSHPresentation.Action) -> String {
+        if let connector = error as? SSHConnectorError {
+            switch connector {
+            case .damaged, .notAtStart, .unsupportedSSH, .validationFailed, .undefinedVariable: return connector.message
+            case .unreadable, .invalidPath, .io: break
+            }
+        }
+        return SSHPresentation.failureText(error, action: action)
     }
 }

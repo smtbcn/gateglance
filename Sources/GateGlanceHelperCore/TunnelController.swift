@@ -84,7 +84,7 @@ public actor TunnelController {
     // MARK: Başlatma
 
     /// Yardımcı açılırken: pid dosyasındaki süreç eşleşiyorsa sahiplenir; eşleşmiyorsa dosyayı siler
-    /// ve hiçbir sürece sinyal yollamaz. Kimlik okunamıyorsa dosya kalır, sahiplenme sonraki açılışa bırakılır.
+    /// ve hiçbir sürece sinyal yollamaz. Kimlik okunamıyorsa dosya kalır, sahiplenme her yoklamada yeniden denenir.
     /// Sonra izlemeyi başlatır.
     public func start() {
         recover()
@@ -110,14 +110,13 @@ public actor TunnelController {
     }
 
     private func recover() {
-        guard tracked == nil else { return }
+        guard tracked == nil, FileSecurity.exists(paths.pidFile.path) else { return }
         let record: PidRecord?
         do {
             record = try FileSecurity.readPrivateFile(paths.pidFile).flatMap { try? JSONDecoder().decode(PidRecord.self, from: $0) }
         } catch {
             record = nil
         }
-        guard FileSecurity.exists(paths.pidFile.path) else { return }
         let current: ProcessIdentity?
         do {
             current = try record.flatMap { try inspector.identity(of: $0.identity.pid) }
@@ -131,6 +130,8 @@ public actor TunnelController {
             unlink(paths.pidFile.path)
             return
         }
+        // Kimlik önceki turlarda okunamadıysa kendi tünelimiz "dışarıdan açık" görünmüş olabilir; sahiplenince o durum bırakılır.
+        if machine.status.state == .external { machine = TunnelMachine() }
         feed(.connectRequested(profileID: record.profileID, knownCerts: source.trustedCerts(for: record.profileID)), at: current.startDate)
         tracked = TrackedProcess(identity: current, profileID: record.profileID, ownChild: false)
         drainLog(at: current.startDate)
@@ -384,16 +385,17 @@ public actor TunnelController {
     // MARK: İzleme
 
     private func tick() {
-        if let current = tracked {
-            if !current.ownChild {
-                // Kimlik okunamadıysa kapandı denmez, kayıt silinmez: sonraki turda yeniden bakılır.
-                guard case .gone = liveness(of: current.identity) else { return }
-                drainLog()
-                finishProcess(code: nil)
-            }
-        } else {
-            refreshExternal()
+        // Açılışta kimlik okunamadıysa pid kaydı durur; sahiplenme her turda yeniden denenir.
+        if tracked == nil { recover() }
+        guard let current = tracked else { return refreshExternal() }
+        // Sahiplenilen süreç: kimlik okunamadıysa kapandı denmez, kayıt silinmez; sonraki turda yeniden bakılır.
+        if !current.ownChild, case .gone = liveness(of: current.identity) {
+            drainLog()
+            finishProcess(code: nil)
+            return
         }
+        // Kendi tünelimiz açıkken sonradan açılan dış VPN yalnız uyarı olarak işaretlenir. Liste alınamazsa işaret değişmez.
+        if let external = try? externalPIDs() { feed(external.isEmpty ? .externalGone : .externalAppeared) }
     }
 
     private func externalPIDs() throws -> [Int32] {

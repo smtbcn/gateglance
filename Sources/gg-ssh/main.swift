@@ -174,8 +174,9 @@ func prepare(_ name: [UInt8]) -> Int32 {
     }
     if first == Array("evet".utf8) { return exitYes }
     if first == Array("bekle".utf8) {
-        // Ad kayıtlı; uygulama ana bağlantıyı açarken "kapalı" yer tutucu ayarı yazdı. Yanıt gelmese de eşleşme
-        // sayılır: ssh o ayarı okur ve kullanıcının anahtarlarıyla yedek girişe düşmez.
+        // Ad kayıtlı; uygulama ana bağlantıyı açarken "kapalı" yer tutucu ayarı yazdı ve yanıtı yazana kadar silmez.
+        // Süre dolar ya da bağlantı kapanırsa da eşleşme sayılır: ssh yer tutucuyu okur, "zaman" iletisiyle başarısız
+        // olur, kullanıcının anahtarlarıyla yedek girişe düşmez.
         let final = readLine(fd, timeoutMs: 40000)
         return final == Array("hayir".utf8) ? exitNo : exitYes
     }

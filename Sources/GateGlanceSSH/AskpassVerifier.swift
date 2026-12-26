@@ -108,11 +108,30 @@ enum AskpassVerifier {
     }
 
     /// İstemin türü. Sunucu anahtarı onayı, evet/hayır soruları, yeniden deneme ve tanınmayan istemler nil (reddedilir).
-    static func classify(_ prompt: String) -> PromptKind? {
+    /// `user`, `hosts`: ssh'ın istemin başına yazdığı beklenen kimlik (`kullanıcı@sunucu` ya da `(kullanıcı@sunucu)`).
+    /// Yalnız baştaki bu kimlik ret sözcükleri aramasının dışında kalır (adında "allow" geçen kullanıcı gibi); istemin
+    /// geri kalanı aranır, başka yerdeki ya da beklenmeyen kimlik aranmaya devam eder.
+    static func classify(_ prompt: String, user: String = "", hosts: [String] = []) -> PromptKind? {
         let text = prompt.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.count <= 512 else { return nil }
+        var searched = Substring(text)
+        if !user.isEmpty {
+            for host in hosts where !host.isEmpty {
+                let identity = (user + "@" + host).lowercased()
+                // Parola istemi: "<kimlik>'s password: "
+                if searched.hasPrefix(identity + "'") {
+                    searched = searched.dropFirst(identity.count)
+                    break
+                }
+                // Klavye etkileşimli istem: "(<kimlik>) Password:"
+                if searched.hasPrefix("(" + identity + ")") {
+                    searched = searched.dropFirst(identity.count + 2)
+                    break
+                }
+            }
+        }
         let refused = ["yes/no", "fingerprint", "continue connecting", "host key", "authenticity", "bad passphrase", "try again", "confirm", "allow"]
-        if refused.contains(where: { text.contains($0) }) { return nil }
+        if refused.contains(where: { searched.contains($0) }) { return nil }
         if text.hasPrefix("enter passphrase for"), text.hasSuffix(":") { return .passphrase }
         if text.hasSuffix("password:") { return .password }
         return nil

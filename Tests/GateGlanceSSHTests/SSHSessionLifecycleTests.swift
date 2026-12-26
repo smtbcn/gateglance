@@ -75,6 +75,47 @@ final class SSHSessionLifecycleTests: XCTestCase {
         XCTAssertEqual(spawnCount, 2)
     }
 
+    // MARK: Yer tutucu ayar
+
+    /// Ana bağlantı açılırken gg-ssh yanıt bekler; yer tutucu ("kapalı") ayar bu süre boyunca diskte kalır, ayar dosyasının
+    /// olağan ömrü dolsa da silinmez. gg-ssh'in süresi dolup eşleşme verdiği an ssh yer tutucuyu okur ve kullanıcının
+    /// ayarına düşmeden başarısız olur. Yanıt gelince son ayar yazılır ve olağan ömrünü yaşar.
+    func testPlaceholderLivesWhileWaitingAndSSHFailsClosed() async throws {
+        fakeDirectory = try makeShortTempDirectory("ggfake")
+        let fake = try FakeSSH.install(in: fakeDirectory, expectedPassword: password)
+        context = try SSHTestContext(sshPath: fake, openTimeout: 8, runFileLifetime: 0.3)
+        let server = context.service.add(context.passwordlessServer(), password: password)
+        try await context.manager.start()
+        try Data().write(to: fakeDirectory.appendingPathComponent("bekle"))
+
+        let prepare = Task.detached { [env = ggEnvironment] in runGGSSH(["hazirla", "sunucu1"], environment: env, timeout: 15) }
+        let spawned = await eventually { await self.context.manager.liveChildIdentities().contains { $0.path == "/bin/zsh" } }
+        XCTAssertTrue(spawned)
+        try await Task.sleep(for: .milliseconds(900))  // olağan ömür (0,3 sn) çoktan doldu
+
+        let runFile = context.configuration.layout.runFile(alias: "sunucu1")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: runFile), "yer tutucu bekleme boyunca silinmemeli")
+        let placeholder = (try? String(contentsOfFile: runFile, encoding: .utf8)) ?? ""
+        XCTAssertTrue(placeholder.contains("kapali sunucu1 zaman"), placeholder)
+
+        // gg-ssh'in süresinin dolup eşleşme verdiği an: Match exec hep başarılı, ssh aynı klasördeki ayarı okur.
+        let timedOut = context.root.appendingPathComponent("suresi-dolmus-ayar").path
+        try context.writeClientConfig(ggSSHPath: "/usr/bin/true", to: timedOut)
+        let ssh = context.ssh(["sunucu1", "true"], config: timedOut)
+        XCTAssertNotEqual(ssh.status, 0)
+        XCTAssertTrue(ssh.output.contains("zamanında açılamadı"), "kullanıcının ayarına düşmemeli: \(ssh.output)")
+
+        try Data().write(to: fakeDirectory.appendingPathComponent("devam"))
+        let result = await prepare.value
+        XCTAssertEqual(result.status, 0, result.stderr)
+        let state = await context.manager.currentState(for: server.id)
+        XCTAssertEqual(state, .open)
+        let final = (try? String(contentsOfFile: runFile, encoding: .utf8)) ?? ""
+        XCTAssertTrue(final.contains("Kip: Şifresiz"), final)
+        let expired = await eventually(timeout: 3) { !FileManager.default.fileExists(atPath: runFile) }
+        XCTAssertTrue(expired, "son ayar olağan ömrünü yaşar")
+    }
+
     /// Anahtar açıldı, ajan hazır, ssh henüz başlamadı: o anda gelen kapatma ssh'ı hiç başlatmaz, anahtarı bırakır.
     func testCloseAfterKeyLoadPreventsSpawn() async throws {
         context = try SSHTestContext()

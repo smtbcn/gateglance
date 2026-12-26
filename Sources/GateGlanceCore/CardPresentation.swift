@@ -42,13 +42,13 @@ public enum CardPresentation {
         case .connecting:
             return CardText(title: "Bağlanıyor…")
         case .on:
+            let alongside = status.externalAlongside
+                ? "GateGlance dışında bir VPN daha açıldı; iki bağlantı birbirini bozabilir." : nil
             if noResponse {
-                return CardText(
-                    title: "Bağlı, yanıt yok",
-                    detail: "Tünel açık görünüyor ama denetim adresi yanıt vermiyor. Bağlantı çalışmıyor olabilir."
-                )
+                let silent = "Tünel açık görünüyor ama denetim adresi yanıt vermiyor. Bağlantı çalışmıyor olabilir."
+                return CardText(title: "Bağlı, yanıt yok", detail: alongside.map { silent + " " + $0 } ?? silent)
             }
-            return CardText(title: "Bağlı")
+            return CardText(title: "Bağlı", detail: alongside)
         case .disconnecting:
             if status.closeStuck {
                 return CardText(

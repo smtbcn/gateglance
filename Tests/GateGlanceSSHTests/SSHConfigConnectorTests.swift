@@ -21,8 +21,11 @@ final class SSHConfigConnectorTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    private func connector(app: String = "/Applications/Gate Glance.app/Contents/MacOS/gg-ssh", ssh: String = "/usr/bin/ssh") -> SSHConfigConnector {
-        SSHConfigConnector(configPath: config.path, ggSSHPath: app, runDirectory: directory.path + "/b/run", sshPath: ssh)
+    /// `environment` verilmezse denetime yalnız geçici ev klasörü geçer (gerçek HOME kullanılmaz).
+    private func connector(app: String = "/Applications/Gate Glance.app/Contents/MacOS/gg-ssh", ssh: String = "/usr/bin/ssh",
+                           environment: [String: String]? = nil) -> SSHConfigConnector {
+        SSHConfigConnector(configPath: config.path, ggSSHPath: app, runDirectory: directory.path + "/b/run", sshPath: ssh,
+                           environment: environment ?? ["HOME": directory.path])
     }
 
     /// Sahte `ssh` (sh betiği): `-V`'ye verilen sürümü yazar; diğer çağrıları gerçek ssh'a geçirir, istenirse işaret
@@ -285,6 +288,71 @@ final class SSHConfigConnectorTests: XCTestCase {
         guard case .unsupported = old.status() else { return XCTFail("eski ssh kurulu görünmemeli") }
         try old.remove()
         XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), userConfig)
+    }
+
+    // MARK: Ortam değişkenleri (ssh -G denetimi)
+
+    /// `${HOME}` ve `${SSH_AUTH_SOCK}` kullanan ayar: denetime uygulamanın kendi değerleri geçer, kurulum yapılır.
+    func testConfigUsingHomeAndAgentSocketInstalls() throws {
+        try makeSSHDirectory()
+        let text = userConfig + "Host *\n  IdentityAgent ${SSH_AUTH_SOCK}\n  UserKnownHostsFile ${HOME}/.ssh/known_hosts\n"
+        try text.write(to: config, atomically: true, encoding: .utf8)
+        let connector = connector(environment: ["HOME": directory.path, "SSH_AUTH_SOCK": directory.path + "/ajan.sock"])
+        XCTAssertNotNil(try connector.install())
+        XCTAssertEqual(connector.status(), .installed)
+        XCTAssertTrue(try String(contentsOf: config, encoding: .utf8).hasSuffix(text), "kullanıcının ayarı olduğu gibi kalır")
+    }
+
+    /// Başka değişken denetime geçmez (verilen ortamda olsa bile); ret iletisi değişkenin adını söyler, dosya değişmez.
+    func testOtherVariableIsNotPassedAndReasonIsReported() throws {
+        try makeSSHDirectory()
+        let text = userConfig + "Host *\n  IdentityAgent ${GG_DENEME_DEGISKENI}\n"
+        try text.write(to: config, atomically: true, encoding: .utf8)
+        let connector = connector(environment: ["HOME": directory.path, "GG_DENEME_DEGISKENI": directory.path + "/x"])
+        XCTAssertThrowsError(try connector.install()) { error in
+            XCTAssertEqual(error as? SSHConnectorError, .undefinedVariable("GG_DENEME_DEGISKENI"))
+            let message = (error as? SSHConnectorError)?.message ?? ""
+            XCTAssertTrue(message.contains("${GG_DENEME_DEGISKENI}"), message)
+            XCTAssertTrue(message.contains("HOME") && message.contains("SSH_AUTH_SOCK"), message)
+        }
+        XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), text)
+        XCTAssertTrue(backups().isEmpty)
+    }
+
+    /// Uygulamanın ortamında SSH_AUTH_SOCK yoksa ret yine nedenini söyler.
+    func testMissingAgentSocketIsReportedByName() throws {
+        try makeSSHDirectory()
+        let text = userConfig + "Host *\n  IdentityAgent ${SSH_AUTH_SOCK}\n"
+        try text.write(to: config, atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try connector(environment: ["HOME": directory.path]).install()) {
+            XCTAssertEqual($0 as? SSHConnectorError, .undefinedVariable("SSH_AUTH_SOCK"))
+        }
+        XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), text)
+    }
+
+    func testOwnEnvironmentCarriesOnlyHomeAndAgentSocket() {
+        XCTAssertTrue(Set(SSHConfigConnector.ownEnvironment().keys).isSubset(of: ["HOME", "SSH_AUTH_SOCK"]))
+    }
+
+    // MARK: Ayarlardaki hata metni
+
+    /// Nedeni belli olan hata kendi iletisini gösterir; "yazılabilir mi?" yalnız yazma/okuma sorunlarında kalır.
+    func testConnectorErrorsShowTheirOwnReason() {
+        let own: [SSHConnectorError] = [
+            .validationFailed, .notAtStart, .damaged, .undefinedVariable("GG_X"),
+            .unsupportedSSH("Bu Mac'teki ssh OpenSSH 9.8; terminal bağlantısı OpenSSH 9.9 ya da sonrasını gerektirir."),
+        ]
+        for action in [SSHPresentation.Action.installConnector, .removeConnector] {
+            for error in own {
+                let text = SSHConnectorError.displayText(for: error, action: action)
+                XCTAssertEqual(text, error.message, "\(error)")
+                XCTAssertFalse(text.contains("yazılabilir mi"), "\(error)")
+            }
+            let generic: [Error] = [SSHConnectorError.io("atomik yazma başarısız"), CocoaError(.fileWriteUnknown)]
+            for error in generic {
+                XCTAssertEqual(SSHConnectorError.displayText(for: error, action: action), SSHPresentation.failureText(error, action: action))
+            }
+        }
     }
 
     func testIncludeThatIsNotReadFailsValidation() throws {

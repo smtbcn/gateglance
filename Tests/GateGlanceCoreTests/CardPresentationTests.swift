@@ -55,6 +55,18 @@ final class CardPresentationTests: XCTestCase {
         XCTAssertNil(text(.on(since: Date())).detail)
     }
 
+    /// Kendi tüneli açıkken dışarıda başka VPN açıldı: başlık aynı kalır, altında uyarı cümlesi çıkar.
+    func testExternalVPNAlongsideOwnTunnelWarnsWithoutChangingTitle() {
+        var status = TunnelStatus(state: .on(since: Date()), profileID: first.id)
+        status.externalAlongside = true
+        let result = CardPresentation.text(status: status, noResponse: false, hasProfiles: true, hasPassword: true)
+        XCTAssertEqual(result.title, "Bağlı")
+        XCTAssertTrue(result.detail?.contains("GateGlance dışında") == true, "\(String(describing: result.detail))")
+        let silent = CardPresentation.text(status: status, noResponse: true, hasProfiles: true, hasPassword: true)
+        XCTAssertEqual(silent.title, "Bağlı, yanıt yok")
+        XCTAssertTrue(silent.detail?.contains("GateGlance dışında") == true)
+    }
+
     func testPasswordMissing() {
         let result = text(.off, hasPassword: false)
         XCTAssertEqual(result.title, "Şifre kayıtlı değil")

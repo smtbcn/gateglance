@@ -82,12 +82,28 @@ public struct TunnelStatus: Equatable, Codable, Sendable {
     public var profileID: UUID?
     /// Kapatma isteği verildi ama süreç süresi içinde kapanmadı. Yalnız `.disconnecting` iken doğrudur.
     public var closeStuck: Bool
+    /// Kendi tünelimiz açıkken GateGlance dışında başka bir openfortivpn da çalışıyor. Yalnız etkin durumda doğrudur.
+    public var externalAlongside: Bool
 
-    public init(state: TunnelState = .off, profileID: UUID? = nil, closeStuck: Bool = false) {
+    public init(state: TunnelState = .off, profileID: UUID? = nil, closeStuck: Bool = false, externalAlongside: Bool = false) {
         self.state = state
         self.profileID = profileID
         self.closeStuck = closeStuck
+        self.externalAlongside = externalAlongside
     }
 
     public static let off = TunnelStatus()
+
+    private enum CodingKeys: String, CodingKey {
+        case state, profileID, closeStuck, externalAlongside
+    }
+
+    /// Eski yardımcının gönderdiği durumda `externalAlongside` yoktur; kapalı sayılır.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        state = try container.decode(TunnelState.self, forKey: .state)
+        profileID = try container.decodeIfPresent(UUID.self, forKey: .profileID)
+        closeStuck = try container.decode(Bool.self, forKey: .closeStuck)
+        externalAlongside = try container.decodeIfPresent(Bool.self, forKey: .externalAlongside) ?? false
+    }
 }

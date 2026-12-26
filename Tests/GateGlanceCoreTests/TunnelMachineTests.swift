@@ -166,7 +166,33 @@ final class TunnelMachineTests: XCTestCase {
     func testExternalDoesNotOverrideOwnTunnel() {
         var machine = machine(after: [connect] + upLines)
         machine.handle(.externalAppeared, at: now)
+        XCTAssertEqual(machine.status.state, .on(since: now))
+        XCTAssertEqual(machine.status.profileID, id)
+        XCTAssertTrue(machine.status.externalAlongside, "kendi tüneli açıkken dışarıda başka VPN: yalnız uyarı")
+    }
+
+    func testExternalAlongsideIsClearedWhenItGoesOrOwnTunnelEnds() {
+        var machine = machine(after: [connect] + upLines + [.externalAppeared])
+        machine.handle(.externalGone, at: now)
         XCTAssertEqual(machine.status, TunnelStatus(state: .on(since: now), profileID: id))
+        machine.handle(.externalAppeared, at: now)
+        machine.handle(.processExited(code: nil), at: now)
+        XCTAssertEqual(machine.status.state, .dropped)
+        XCTAssertFalse(machine.status.externalAlongside, "kendi tüneli bitince uyarı kalkar")
+        machine.handle(.externalAppeared, at: now)
+        XCTAssertEqual(machine.status, TunnelStatus(state: .external, profileID: nil))
+    }
+
+    /// Eski yardımcının gönderdiği durumda alan yoktur: çözülür, uyarı kapalı sayılır.
+    func testStatusWithoutAlongsideFieldDecodes() throws {
+        var status = TunnelStatus(state: .on(since: now), profileID: id)
+        let encoded = try JSONEncoder().encode(status)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        object.removeValue(forKey: "externalAlongside")
+        let old = try JSONSerialization.data(withJSONObject: object)
+        XCTAssertEqual(try JSONDecoder().decode(TunnelStatus.self, from: old), status)
+        status.externalAlongside = true
+        XCTAssertEqual(try JSONDecoder().decode(TunnelStatus.self, from: JSONEncoder().encode(status)), status)
     }
 
     // MARK: Geçersiz olaylar durumu bozmaz
