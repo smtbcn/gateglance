@@ -1,6 +1,6 @@
 # GateGlance: analiz ve plan
 
-Tarih: 26.12.2026. Durum: onay bekliyor, uygulama kodu yazılmadı.
+Tarih: 26.12.2026. Durum: onaylandı. 1a tamam, 1b onay bekliyor.
 
 İşaretler: **[Ö]** bu Mac'te ölçüldü. **[B]** belgeden veya kaynak koddan okundu. **[T]** tahmin, ilgili aşamada denenecek.
 
@@ -63,11 +63,11 @@ Kurulum betiği uygulamanın imza şartını root'a ait bir dosyaya yazar. Yard�
 
 Ad-hoc imzada yalnız uygulama kimliğine bakmak işe yaramıyor: aynı kimliği taşıyan sahte bir ikili denetimi geçti, `cdhash` şartı ise onu reddetti [Ö]. Uygulama "hardened runtime" ile imzalanır; bununla `DYLD_INSERT_LIBRARIES` enjeksiyonu engellendi [Ö].
 
-Kullanıcının kendi adına kayıtlı bir Developer ID kimliği var [Ö]; geliştirme derlemeleri onunla imzalanacak (karar 1). `build.sh` kimliği depoya girmeyen yerel bir ayardan okur, ayar yoksa ad-hoc imzalar. İmza henüz denenmedi.
+Kullanıcının kendi adına kayıtlı bir Developer ID kimliği var [Ö]; geliştirme derlemeleri onunla imzalanacak (karar 1). `build.sh` kimliği depoya girmeyen yerel bir ayardan okur, ayar yoksa ad-hoc imzalar. Bu kimlikle imzalama 1a'da çalıştı [Ö].
 
 ### İmza anahtarının aynı Mac'te durması
 
-Developer ID anahtarı kullanıcının Anahtarlığında durur. Aynı hesaptaki bir süreç `codesign` komutunu sormadan çalıştırabiliyorsa aynı ekip ve uygulama kimliğiyle sahte uygulama imzalayabilir. Yalnız ekip kimliğine bakan bir yardımcı onu gerçek uygulama sanar. Aynı şart, `/Applications` altına geri konan eski ve açıklı bir sürümü de kabul eder.
+Developer ID anahtarı kullanıcının Anahtarlığında durur. 1a derlemesi terminalden bu kimlikle, izin penceresi beklemeden imzalandı [Ö]. Yani aynı hesaptaki bir süreç aynı ekip ve uygulama kimliğiyle sahte uygulama imzalayabilir. Yalnız ekip kimliğine bakan bir yardımcı onu gerçek uygulama sanar. Aynı şart, `/Applications` altına geri konan eski ve açıklı bir sürümü de kabul eder.
 
 | Seçenek | Sonuç |
 |---|---|
@@ -280,7 +280,7 @@ Her aşama sonunda durulur ve onay beklenir.
 | Aşama | İş | Test |
 |---|---|---|
 | 1a | Uygulama iskeleti, simge, panel, profil penceresi, sahte yardımcı | Durum makinesi birim testleri, açık/koyu ekran görüntüleri |
-| 1b | Yardımcı, kasa, XPC, girdi denetimi, sahte `openfortivpn` | Root'suz test kipinde: doğru/yanlış şifre, sertifika değişimi, kopma, geç kapanma. Zararlı girdiler (satır sonu, `-` ile başlayan, `pppd-plugin`). İstemci reddi: ad-hoc sahte, düşük derleme numarası ve aynı kimlikle imzalanmış sahte istemci. Sonuncusu gerçek imza kullanır, önce kullanıcıya sorulur. Test şifresinin `ps`, ortam, günlük ve dosyalarda aranması. |
+| 1b | Yardımcı, kasa, XPC, girdi denetimi, sahte `openfortivpn` | Root'suz test kipinde: doğru/yanlış şifre, sertifika değişimi, kopma, geç kapanma. Zararlı girdiler (satır sonu, `-` ile başlayan, `pppd-plugin`). Gerçek `openfortivpn` günlük satırlarıyla çözümleyici karşılaştırması (sertifika ve doğrulama kodu satırları 1a'da tahmine dayanıyor). Derleme numarası her sürümde artar. İstemci reddi: ad-hoc sahte, düşük derleme numarası ve aynı kimlikle imzalanmış sahte istemci. Sonuncusu gerçek imza kullanır, önce kullanıcıya sorulur. Test şifresinin `ps`, ortam, günlük ve dosyalarda aranması. |
 | 1c | Kurulum/kaldırma betikleri, sistem onayı | Kullanıcı inceler ve `sudo` ile çalıştırır. Dosya sahipliği, Secure Enclave, onaysız hassas işlem çağrısının reddi, yeni sürüm tanıtma, çökme sonrası sahiplenme, kaldırınca iz kalmaması. VPN açılmaz. |
 | 1d | Gerçek VPN denemesi | Yalnız kullanıcı onayıyla ve VPN'e bağlı iş yokken. Aç, kapat, uyku-uyanma, ağ değişimi; rota ve DNS'in eski haline dönmesi. |
 | 2a | `gg-ssh`, sunucu penceresi, kipler | Yerel şifreli ve anahtarlı test sunucuları, ayrı `-F` ayarıyla. `ssh`, `scp`, `rsync`, `git`, `BatchMode`, paralel oturum, erişim kapatma. Kötü niyetli adlar: `$(...)`, ters tırnak, `;`, boşluk, `*`, `../`, `-` ile başlayan. `~/.ssh` dosyalarına dokunulmaz. |
