@@ -263,10 +263,10 @@ Her aşama sonunda durulur ve onay beklenir.
 | # | Karar | Öneri |
 |---|---|---|
 | 1 | İmza: ad-hoc mu, Developer ID mi? | **Karar verildi:** kullanıcının kişisel Developer ID kimliği. |
-| 2 | Sol tık doğrudan VPN'i açıp kapatsın, panel sağ tıkta mı olsun? | Evet. Uygulama üzerinden açık SSH oturumu varsa kapatmadan önce sorsun. |
+| 2 | Sol tık ne yapsın? | **Karar verildi:** sol tık VPN'i açıp kapatır, sağ tık paneli açar. Uygulama üzerinden açık SSH oturumu varsa kapatmadan önce sorulması öneri olarak duruyor (2. bölüm). |
 | 3 | Şifreli olacak sunucular şifreyle girişi kabul ediyor mu? Bugün anahtarla giriliyor, bilinmiyor. | Önce kontrol edilsin. Kabul etmeyen sunucuda anahtar kasaya alınıp her girişte Touch ID/Mac şifresi sorulsun ("Onaylı" kip). |
 | 4 | Şifreli sunucuların anahtarları `~/.ssh` klasöründen kaldırılsın mı? | Evet, geçişin son adımında. Yoksa kip `ssh -i` ile atlanır. |
 | 5 | Bağlantı kopunca VPN kendiliğinden yeniden açılsın mı? | **Karar verildi:** hayır, yalnız uyarı verilir. Otomatik açma ileride eklenebilir. |
 | 6 | Yardımcının bir kez `sudo` ile kurulması uygun mu? | Evet. Betik önce kullanıcıya gösterilir. |
 
-1. bölüm için 2 ve 6 bekleniyor.
+1a ve 1b aşamaları için bekleyen karar yok. 6 numara, 1c aşamasındaki kurulumdan önce gerekli.
