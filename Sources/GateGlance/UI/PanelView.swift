@@ -3,7 +3,10 @@ import SwiftUI
 
 struct PanelActions {
     var editProfile: (UUID?) -> Void = { _ in }
+    /// nil: yeni sunucu (Yapıştır / Bu Mac'ten al / Elle seçimi açılır).
     var editServer: (UUID?) -> Void = { _ in }
+    /// "Bu Mac'ten al": ssh ayarındaki sunucuları içe aktarma penceresi.
+    var importServers: () -> Void = {}
     var openSettings: () -> Void = {}
     var quit: () -> Void = {}
 }

@@ -241,6 +241,14 @@ public actor SSHSessionManager: SSHSessionService {
         if states[id] != nil { setState(id, .closed) }
     }
 
+    public func open(id: UUID) async -> SSHSessionState {
+        guard running, let entry = entries.first(where: { $0.id == id }) else { return .failed(.other("Sunucu bulunamadı.")) }
+        guard entry.server.accessEnabled, entry.server.mode == .passwordless else {
+            return .failed(.other(SSHServiceError.accessDenied.message))
+        }
+        return await ensureMaster(entry)
+    }
+
     public func scanHostKeys(host: String, port: Int) async throws -> [SSHHostKey] {
         try await SSHHostKeyScanner.scan(host: host, port: port, keyscanPath: configuration.sshKeyscanPath)
     }

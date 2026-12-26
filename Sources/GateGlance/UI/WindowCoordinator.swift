@@ -11,6 +11,7 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
     private let loginItem: LoginItem
     private var editors: [ObjectIdentifier: (window: NSWindow, model: ProfileEditorModel)] = [:]
     private var serverEditors: [ObjectIdentifier: (window: NSWindow, model: SSHEditorModel)] = [:]
+    private var importWindows: [ObjectIdentifier: (window: NSWindow, model: SSHImportModel)] = [:]
     private var settingsWindow: NSWindow?
 
     init(vpn: VPNModel, ssh: SSHModel, settings: Settings, loginItem: LoginItem) {
@@ -45,18 +46,35 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
         }
         let choices = vpn.entries.map { SSHEditorModel.VPNChoice(id: $0.id, name: $0.profile.name) }
         let model = SSHEditorModel(ssh: ssh, entry: ssh.entry(id), vpnProfiles: choices)
-        model.pickKeyFile = { await Self.pickKeyFile() }
+        model.pickKeyFile = { directory in await Self.pickKeyFile(startingIn: directory) }
+        model.readPasteboard = { NSPasteboard.general.string(forType: .string) }
+        model.openImport = { [weak self] in self?.showServerImport() }
         // Form uzunsa ekrandan taşmasın: görünür alanın içinde kalır, düğmeler altta sabit durur.
         let available = (NSScreen.main?.visibleFrame.height ?? 800) - 160
-        let window = makeWindow(title: model.title, content: ServerEditorView(model: model, maxContentHeight: max(320, available)))
+        let window = makeWindow(title: model.title, content: ServerEditorView(model: model, ssh: ssh, maxContentHeight: max(320, available)))
         model.close = { [weak window] in window?.close() }
         serverEditors[ObjectIdentifier(window)] = (window, model)
         present(window)
         if scanHostKey, !model.isNew { model.scanHostKeys() }
     }
 
-    /// Özel anahtar dosyası seçici. Başlangıç klasörünü sistem seçer; hiçbir klasör kendiliğinden taranmaz.
-    private static func pickKeyFile() async -> URL? {
+    /// "Sunucuları içe aktar" penceresi (tek örnek). ~/.ssh yalnız bu pencere açılınca okunur.
+    func showServerImport() {
+        if let existing = importWindows.values.first {
+            existing.window.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+            return
+        }
+        let model = SSHImportModel(ssh: ssh)
+        let available = (NSScreen.main?.visibleFrame.height ?? 800) - 260
+        let window = makeWindow(title: "Sunucuları içe aktar", content: ServerImportView(model: model, ssh: ssh, maxListHeight: max(200, min(340, available))))
+        model.close = { [weak window] in window?.close() }
+        importWindows[ObjectIdentifier(window)] = (window, model)
+        present(window)
+    }
+
+    /// Özel anahtar dosyası seçici. Verilen klasörde (~/.ssh) açılır, gizli dosyalar görünür; hiçbir şey kendiliğinden taranmaz.
+    private static func pickKeyFile(startingIn directory: URL?) async -> URL? {
         await withCheckedContinuation { continuation in
             let panel = NSOpenPanel()
             panel.title = "Özel anahtar dosyasını seçin"
@@ -66,6 +84,7 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
             panel.canChooseDirectories = false
             panel.allowsMultipleSelection = false
             panel.showsHiddenFiles = true
+            panel.directoryURL = directory
             NSApp.activate()
             panel.begin { response in
                 continuation.resume(returning: response == .OK ? panel.url : nil)
@@ -111,6 +130,9 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
         }
         if let editor = serverEditors.removeValue(forKey: ObjectIdentifier(window)) {
             editor.model.clearSecrets()
+        }
+        if let importer = importWindows.removeValue(forKey: ObjectIdentifier(window)) {
+            importer.model.clearSecrets()
         }
         if window === settingsWindow { settingsWindow = nil }
     }

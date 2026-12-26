@@ -48,6 +48,10 @@ diske profil ya da şifre yazmaz.
 Kayıtlı sunucuya terminalden kısa adla bağlanılır (`ssh sunucu1`); `scp`, `sftp`, `rsync` ve `git` de aynı adla çalışır.
 Sunucular panelin "Sunucular" grubunda eklenir, düzenlenir ve kipi değiştirilir.
 
+Ekleme tek pencerede: **Bu Mac'ten al** (ssh ayarınızdaki sunucular), **Yapıştır** (IP, kullanıcı ve şifre ya da `ssh`
+komutu) ya da **Elle**. Sonra Ekle, Kur, dene. `~/.ssh` yalnız bu düğmeye basınca okunur ve hiçbir zaman yazılmaz;
+sunucunun parmak izi `known_hosts` ile karşılaştırılır, uyuşmayan kaydedilmez.
+
 - **Şifreli:** terminal her girişte şifreyi sorar, uygulama şifre vermez. Bu kipte `BatchMode=yes` ile giriş
   reddedilir. Adrese giren bir anahtar dosyası varsa (`~/.ssh/config` ya da varsayılan `~/.ssh/id_*`) satırda
   "Anahtarla atlanabilir" uyarısı çıkar.

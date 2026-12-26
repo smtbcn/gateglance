@@ -159,6 +159,8 @@ public struct SSHConfigConnector: Sendable {
             let directory = (target.path as NSString).deletingLastPathComponent
             if !PrivateFiles.exists(directory) {
                 guard mkdir(directory, 0o700) == 0 else { throw SSHConnectorError.io("klasör oluşturulamadı") }
+                // Klasörü biz yarattık: Kaldır, boş kalırsa geri siler. İşaret klasörün kendisinde durur (ayrı dosya yok).
+                Self.markCreated(directory)
             }
         }
         do {
@@ -185,21 +187,36 @@ public struct SSHConfigConnector: Sendable {
         case .valid(let range):
             var remaining = content
             remaining.removeSubrange(range)
-            let backup = try writeBackup(content, of: target.path)
             if remaining.isEmpty, !target.viaSymlink {
+                // Dosyada bloktan başka bir şey yok: yedeklenecek kullanıcı içeriği da yok; dosya (ve bizim yarattığımız
+                // boş klasör) silinerek eski hâle dönülür.
                 guard unlink(target.path) == 0 else { throw SSHConnectorError.io("dosya silinemedi") }
-            } else {
-                do {
-                    try PrivateFiles.writeAtomically(remaining, to: target.path, mode: info.st_mode & 0o7777)
-                } catch {
-                    throw SSHConnectorError.io("atomik yazma başarısız")
-                }
+                let directory = (target.path as NSString).deletingLastPathComponent
+                if Self.wasCreatedByUs(directory) { _ = rmdir(directory) }  // boş değilse yerinde kalır
+                return nil
+            }
+            let backup = try writeBackup(content, of: target.path)
+            do {
+                try PrivateFiles.writeAtomically(remaining, to: target.path, mode: info.st_mode & 0o7777)
+            } catch {
+                throw SSHConnectorError.io("atomik yazma başarısız")
             }
             return backup
         }
     }
 
     // MARK: Ayrıntılar
+
+    private static let createdMarker = "com.smtbcn.gateglance.olusturuldu"
+
+    private static func markCreated(_ directory: String) {
+        var value: UInt8 = 1
+        _ = setxattr(directory, createdMarker, &value, 1, 0, XATTR_NOFOLLOW)
+    }
+
+    private static func wasCreatedByUs(_ directory: String) -> Bool {
+        getxattr(directory, createdMarker, nil, 0, 0, XATTR_NOFOLLOW) >= 0
+    }
 
     struct Target {
         var path: String

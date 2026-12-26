@@ -101,24 +101,32 @@ Sorunsuz birkaç gün geçtiyse bugün kullandığınız VPN betiğini ve onun A
 
 ### 2.1 Sunucuyu ekle
 
-Panelde "Sunucular" başlığındaki + düğmesine basın: kısa ad, adres, port, kullanıcı adı, kip, şifre ya da özel anahtar. Özel anahtar ed25519, ecdsa ya da rsa olmalı (OpenSSH biçimi, parolalı ya da parolasız). Uygulama şifreli eski PEM anahtarını kabul etmez; `ssh-keygen -p -f <dosya>` ile OpenSSH biçimine çevirip yeniden seçin.
+Panelde "Sunucular" başlığındaki "Ekle"ye basın, üç yoldan birini seçin:
 
+- **Bu Mac'ten al:** `~/.ssh/config` içindeki sunucular listelenir (yalnız bu düğmeye basınca okunur, dosyalara yazılmaz). İstediklerinizi işaretleyin, gerekirse şifre yazın, "Ekle". Sunucunun parmak izi `known_hosts` ile karşılaştırılır; aynıysa soru çıkmaz, farklıysa kaydedilmez.
+- **Yapıştır:** IP, kullanıcı ve şifre ya da `ssh` komutunu kutuya yapıştırın; yalnız eksik alanlar sorulur. İlk bağlanışta parmak izi gösterilir; bilgiyi verenden aldığınız izle karşılaştırıp "Devam et".
+- **Elle:** kısa ad, adres, kullanıcı, şifre ya da özel anahtar. Port, kip ve VPN "Gelişmiş" altındadır.
+
+Özel anahtar ed25519, ecdsa ya da rsa olmalı (OpenSSH biçimi). Dosya seçerken pencere `~/.ssh` içinde, gizli dosyalar görünür açılır; `.ppk` (PuTTY) desteklenmez, PuTTYgen'de "Export OpenSSH key" ile kaydedin. Şifreli eski PEM anahtarını `ssh-keygen -p -f <dosya>` ile OpenSSH biçimine çevirin.
+
+- **Şifresiz** (varsayılan): `ssh ad` sormadan girer. Bu Mac'te sizin hesabınızla çalışan her program (yapay zekâ araçları dahil) aynı yoldan girebilir ve o sunucu kullanıcısının bütün yetkisine sahip olur. GateGlance komutları süzmez. Yalnız okuma istiyorsanız sunucuda yazma yetkisi olmayan ayrı bir kullanıcı açıp onu girin.
 - **Şifreli:** terminal her girişte şifreyi sorar.
-- **Şifresiz:** `ssh ad` sormadan girer. Bu Mac'te sizin hesabınızla çalışan her program (yapay zekâ aracıları dahil) aynı yoldan girebilir ve o sunucu kullanıcısının bütün yetkisine sahip olur. GateGlance komutları süzmez. Yalnız okuma istiyorsanız sunucuda yazma yetkisi olmayan ayrı bir kullanıcı açıp burada onu girin.
 
-"Anahtarı al" düğmesine basın, çıkan parmak izini sunucunun bilinen parmak iziyle karşılaştırıp onaylayın, sonra "Kaydet".
+Ekledikten sonra aynı pencerede sonuç adımı açılır: "Bağlantıyı dene" kendiliğinden çalışır ("Çalışıyor" ya da nedeni). Şifresiz kipte ana bağlantı açılır, sunucuda komut çalıştırılmaz. Şifreli kipte yalnız ulaşılabilirlik ve anahtar denetlenir.
 
 Geri dönüş: sunucuya tıklayın, "Sil…".
 
 ### 2.2 Terminal bağlantısını kur
 
+Sonuç adımında terminal bağlantısı kurulu değilse "Kur" düğmesi çıkar; Ayarlar > "Terminal bağlantısı" > "Kur…" da aynı işi yapar. Uygulama `~/.ssh/config` başına birkaç satır ekler, önce yedek alır; geri kalanına dokunmaz. Dosya ya da `~/.ssh` yoksa oluşturur (klasör 0700, dosya 0600). OpenSSH 9.9 ya da üstü gerekir (`ssh -V`); sürüm eskiyse uygulama dosyaya dokunmaz ve nedenini yazar.
+
+Elle yedek almak isterseniz:
+
 ```
 cp -p ~/.ssh/config ~/.ssh/config.elle-yedek     # dosya varsa
 ```
 
-Ayarlar > "Terminal bağlantısı" > "Kur…". Uygulama dosyanın başına birkaç satır ekler; geri kalanına dokunmaz. OpenSSH 9.9 ya da üstü gerekir (`ssh -V`); sürüm eskiyse uygulama dosyaya dokunmaz ve nedenini yazar.
-
-Geri dönüş: aynı yerde "Kaldır…". Uygulama silinmişse `~/.ssh/config` dosyasının başındaki GateGlance bloğunu (başlangıç ve bitiş satırları dahil) elle silin ya da yedeği geri koyun:
+Geri dönüş: Ayarlar > "Terminal bağlantısı" > "Kaldır…". Dosyayı biz oluşturduysak ve içinde başka bir şey yoksa dosya (ve boşsa klasör) silinir, yani ilk hâle dönülür. Uygulama silinmişse `~/.ssh/config` dosyasının başındaki GateGlance bloğunu (başlangıç ve bitiş satırları dahil) elle silin ya da yedeği geri koyun:
 
 ```
 cp -p ~/.ssh/config.elle-yedek ~/.ssh/config

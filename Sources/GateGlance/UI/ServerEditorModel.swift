@@ -29,6 +29,11 @@ final class SSHEditorModel: ObservableObject {
         var secret: Secret
     }
 
+    /// Pencerenin adımı. Yeni sunucuda: seçim → form → (parmak izi) → sonuç. Var olan sunucuda doğrudan form.
+    enum Step: Equatable {
+        case choose, form, fingerprint, result
+    }
+
     let id: UUID
     let isNew: Bool
     let original: SSHServerEntry?
@@ -53,9 +58,43 @@ final class SSHEditorModel: ObservableObject {
     @Published var confirmingDelete = false
     @Published private(set) var saving = false
 
+    @Published var step: Step
+    /// Yapıştırma kutusu; metin yapışınca (tek hamlede birden çok karakter) ayrıştırılır ve kutu boşaltılıp kaybolur.
+    /// Elle yazılan metin Return ya da "Devam" ile işlenir; yazarken form değişmez.
+    @Published var pasteText = "" {
+        didSet { if pasteText.count - oldValue.count > 1 { applyPaste() } }
+    }
+    /// Yapıştırılan bilgilerden doldurulmuş özet görünümü (metin kutusu yok; yalnız eksikler sorulur).
+    @Published private(set) var pastedSummary = false
+    /// Ayrıştırıcının tahmin ettiği alanlar: "Kontrol edin".
+    @Published private(set) var uncertain: Set<SSHField> = []
+    /// Metinde bulunamayıp sorulacak alanlar.
+    @Published private(set) var asking: Set<SSHField> = []
+    @Published var advancedOpen = false
+    /// ~/.ssh içindeki özel anahtar adayları (ad; içerik okunmaz).
+    @Published private(set) var keyCandidates: [SSHKeyFileInfo] = []
+    /// Seçilen `.pub` dosyasının eşi (özel anahtar) varsa yolu.
+    @Published var publicKeyPeer: String?
+    /// ~/.ssh/config'teki Host adları (kısa ad çakışması uyarısı için).
+    @Published private(set) var configNames: Set<String> = []
+    /// Parmak izi adımının reddi (ör. metindeki iz sunucununkiyle uyuşmadı); doluysa kaydedilemez.
+    @Published private(set) var fingerprintRefusal: String?
+    @Published private(set) var savedID: UUID?
+    /// Parmak izi onayından sonra kayıt kendiliğinden sürer (yeni sunucu); "Yeniden al"da yalnız forma dönülür.
+    private var savesAfterApproval = false
+    private var pastedFingerprints: [String] = []
+    private var puttyKey = false
+    private var openedForm: SSHFormDraft
+
     var close: () -> Void = {}
-    /// Özel anahtar dosyası seçici. Pencere yöneticisi gerçek `NSOpenPanel`'i takar; anlık görüntüde hiç çağrılmaz.
-    var pickKeyFile: () async -> URL? = { nil }
+    /// Özel anahtar dosyası seçici; verilen klasörde açılır (nil: sistemin seçtiği). Pencere yöneticisi gerçek
+    /// `NSOpenPanel`'i takar; anlık görüntüde hiç çağrılmaz.
+    var pickKeyFile: (URL?) async -> URL? = { _ in nil }
+    /// Panonun metni. Yalnız "Yapıştır" düğmesi çağırır; pano kendiliğinden okunmaz. Anlık görüntüde nil döner.
+    var readPasteboard: () -> String? = { nil }
+    /// "Bu Mac'ten al": içe aktarma penceresini açar.
+    var openImport: () -> Void = {}
+    var importer: SSHImportService? { ssh.importer }
 
     /// Formun dayandığı kayıtlı kip; kayıt yerine form yenilenince güncellenir.
     private var openedMode: SSHMode
@@ -68,9 +107,13 @@ final class SSHEditorModel: ObservableObject {
         original = entry
         id = entry?.id ?? UUID()
         isNew = entry == nil
-        form = entry.map { SSHFormDraft(server: $0.server) } ?? SSHFormDraft()
-        mode = entry?.server.mode ?? .prompt
-        openedMode = entry?.server.mode ?? .prompt
+        step = entry == nil ? .choose : .form
+        let draft = entry.map { SSHFormDraft(server: $0.server) } ?? SSHFormDraft()
+        form = draft
+        openedForm = draft
+        // Yeni sunucuda varsayılan Şifresiz: bu pencerenin amacı kendiliğinden girişi kurmaktır.
+        mode = entry?.server.mode ?? .passwordless
+        openedMode = entry?.server.mode ?? .passwordless
         vpnProfileID = SSHPresentation.resolvedVPN(entry?.server.vpnProfileID, available: vpnProfiles.map(\.id))
         authKind = entry.map { $0.hasPrivateKey && !$0.hasPassword ? .privateKey : .password } ?? .password
     }
@@ -124,28 +167,145 @@ final class SSHEditorModel: ObservableObject {
         }
     }
 
-    /// Dosya seçici; içerik kasaya gider, yol saklanmaz.
+    /// Dosya seçici: ~/.ssh'de (gizli dosyalar görünür) açılır; içerik kasaya gider, yol saklanmaz.
     func chooseKeyFile() {
         Task {
-            guard let url = await pickKeyFile() else { return }
-            errors[.privateKey] = nil
-            let data: Data
-            do {
+            guard let url = await pickKeyFile(importer?.sshDirectory.map { URL(fileURLWithPath: $0, isDirectory: true) }) else { return }
+            loadKey(from: url)
+        }
+    }
+
+    /// Pencereye bırakılan ya da menüden seçilen dosya.
+    func loadKey(from url: URL) {
+        errors[.privateKey] = nil
+        publicKeyPeer = nil
+        let data: Data
+        do {
+            if let importer {
+                data = try importer.readKey(path: url.path)
+            } else {
                 let handle = try FileHandle(forReadingFrom: url)
                 defer { try? handle.close() }
                 data = try handle.read(upToCount: SSHKeyFile.maxBytes + 1) ?? Data()
-            } catch {
-                errors[.privateKey] = "Dosya okunamadı."
-                return
             }
-            let check = SSHKeyFile.check(data)
-            if let message = check.message {
-                errors[.privateKey] = message
-                return
-            }
-            loadedKey = LoadedKey(fileName: url.lastPathComponent, secret: Secret(data: data))
-            removePrivateKey = false
+        } catch {
+            errors[.privateKey] = "Dosya okunamadı ya da özel anahtar olamayacak kadar büyük."
+            return
         }
+        if setKey(data, name: url.lastPathComponent) == .publicKey, url.pathExtension == "pub" {
+            let peer = String(url.path.dropLast(4))
+            var info = stat()
+            if stat(peer, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG { publicKeyPeer = peer }
+        }
+    }
+
+    /// Eşi bulunan `.pub` seçildiyse onun özel anahtarını kullanır.
+    func usePeerPrivateKey() {
+        guard let peer = publicKeyPeer else { return }
+        loadKey(from: URL(fileURLWithPath: peer))
+    }
+
+    /// "Yapıştır" düğmesi ya da ⌘V: metin özel anahtarsa kasaya gidecek anahtar olur.
+    func pasteKeyText(_ text: String) {
+        errors[.privateKey] = nil
+        publicKeyPeer = nil
+        setKey(Data(text.utf8), name: "yapıştırılan anahtar")
+    }
+
+    func pasteKeyFromPasteboard() {
+        guard let text = readPasteboard() else { return }
+        pasteKeyText(text)
+    }
+
+    @discardableResult
+    private func setKey(_ data: Data, name: String) -> SSHKeyFileCheck {
+        if data.starts(with: Data("PuTTY-User-Key-File".utf8)) {
+            errors[.privateKey] = SSHPaste.puttyMessage
+            return .unsupported
+        }
+        let check = SSHKeyFile.check(data)
+        if let message = check.message {
+            errors[.privateKey] = message
+            return check
+        }
+        authKind = .privateKey
+        password = ""
+        loadedKey = LoadedKey(fileName: name, secret: Secret(data: data))
+        removePrivateKey = false
+        if SSHKeyFile.isPassphraseProtected(data) { advancedOpen = true }
+        return check
+    }
+
+    /// ~/.ssh içindeki anahtar adayları ve config Host adları. Pencere açılınca (kullanıcı eylemi) bir kez okunur.
+    func loadHomeHints() async {
+        guard let importer else { return }
+        configNames = await importer.configHostNames()
+        keyCandidates = await importer.keyFiles()
+    }
+
+    /// Kısa ad `~/.ssh/config`teki bir Host adıyla aynıysa uyarı (engellemez).
+    var aliasWarning: String? { SSHServerValidator.configShadowWarning(alias: form.alias, configHosts: configNames) }
+
+    // MARK: Yapıştırma
+
+    /// Metin ayrıştırılır, alanlar dolar, kutu boşaltılır. Metin hiçbir yere yazılmaz.
+    private func applyPaste() {
+        let text = pasteText
+        pasteText = ""
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let taken = Set(ssh.entries.map { $0.server.alias.lowercased() }).union(configNames.map { $0.lowercased() })
+        let pasted = SSHPaste.form(from: ConnectionPasteParser.server(from: text), taken: taken)
+        form = SSHFormDraft(alias: pasted.alias, host: pasted.host, port: pasted.port, username: pasted.username)
+        uncertain = pasted.uncertain
+        asking = Set(pasted.missing)
+        pastedFingerprints = pasted.fingerprints
+        puttyKey = pasted.isPuTTYKey
+        errors = [:]
+        if pasted.isPuTTYKey {
+            authKind = .privateKey
+            errors[.privateKey] = SSHPaste.puttyMessage
+        } else if let key = pasted.privateKey {
+            setKey(Data(key.utf8), name: "yapıştırılan anahtar")
+            if !pasted.passphrase.isEmpty { passphrase = pasted.passphrase }
+        } else if let file = pasted.identityFile {
+            loadKey(from: URL(fileURLWithPath: file))
+        } else {
+            authKind = .password
+            password = pasted.password
+        }
+        pastedSummary = true
+        step = .form
+    }
+
+    /// Yapıştırma kutusu olmadan elle doldurmak için özet görünümünden çıkış.
+    func editPastedFields() {
+        pastedSummary = false
+        asking = []
+    }
+
+    /// Kutuya elle yazılan metni işler (Return ya da "Devam").
+    func applyTypedPaste() {
+        if !pasteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { applyPaste() }
+    }
+
+    func pasteFromPasteboard() {
+        guard let text = readPasteboard() else { return }
+        pasteText = text
+    }
+
+    func startManually() {
+        step = .form
+    }
+
+    /// Kapatırken kaydedilmemiş değişiklik var mı (pencere kapanırken sorulur).
+    var hasUnsavedChanges: Bool {
+        if step == .result { return false }
+        if step == .choose { return !pasteText.isEmpty }
+        if isNew {
+            return form != SSHFormDraft() || !password.isEmpty || loadedKey != nil
+        }
+        return form != openedForm || !password.isEmpty || !passphrase.isEmpty || loadedKey != nil || removePassword || removePrivateKey
+            || removePassphrase || mode != openedMode || hostKeysPendingSave
     }
 
     // MARK: Sunucu anahtarı
@@ -165,6 +325,9 @@ final class SSHEditorModel: ObservableObject {
         if let original, originalEndpoint == endpoint { return original.server.hostKeys }
         return []
     }
+
+    /// Geçerli onaylı anahtarlar, gösterim için.
+    var hostKeyDisplay: [SSHHostKeyDisplay] { SSHHostKeyComparison.display(stored: hostKeys) }
 
     /// Onaylanan anahtarlar kayıtlıdan farklı: kaydedilince geçerli olur.
     var hostKeysPendingSave: Bool { hostKeys != (original?.server.hostKeys ?? []) }
@@ -186,7 +349,9 @@ final class SSHEditorModel: ObservableObject {
                 if keys.isEmpty {
                     scan = .failed("Sunucu anahtar göstermedi.")
                 } else {
-                    scan = .done(keys, SSHHostKeyComparison.compare(stored: known, scanned: keys))
+                    let comparison = SSHHostKeyComparison.compare(stored: known, scanned: keys)
+                    scan = .done(keys, comparison)
+                    if step == .fingerprint { decideFingerprint(keys, comparison) }
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -198,6 +363,48 @@ final class SSHEditorModel: ObservableObject {
     func cancelScan() {
         scanTask?.cancel()
         scan = .idle
+        fingerprintRefusal = nil
+        if step == .fingerprint { step = .form }
+    }
+
+    /// Parmak izi adımını başlatır; kayıt onaydan sonra sürüyorsa `afterSave: true`.
+    private func beginFingerprintStep(savesAfterApproval: Bool) {
+        self.savesAfterApproval = savesAfterApproval
+        fingerprintRefusal = nil
+        step = .fingerprint
+        scanHostKeys()
+    }
+
+    /// "Yeniden al" (var olan sunucu): parmak izi adımı açılır, onaydan sonra forma dönülür.
+    func rescanFromForm() { beginFingerprintStep(savesAfterApproval: false) }
+
+    /// İlk bağlanışta metindeki parmak izi sunucununkiyle eşleşirse onay istenmez; eşleşmezse kaydedilmez. Kayıtlıyla aynıysa
+    /// soru sorulmaz. Değişmiş anahtar ve metinsiz ilk bağlanış kullanıcıya sorulur.
+    private func decideFingerprint(_ keys: [SSHHostKey], _ comparison: SSHHostKeyComparison) {
+        switch comparison {
+        case .same:
+            approveScanned()
+            if savesAfterApproval { save() }
+        case .firstTime:
+            switch SSHPaste.firstConnect(scanned: keys, pasted: pastedFingerprints) {
+            case .autoApproved(let matched):
+                approved = (endpoint, SSHHostKeyComparison.lines(from: matched))
+                scan = .idle
+                if savesAfterApproval { save() } else { step = .form }
+            case .mismatch:
+                fingerprintRefusal = "Metindeki parmak izi sunucunun gösterdiğiyle uyuşmuyor. Sunucu yanlış olabilir; kaydedilmedi."
+            case .needsApproval:
+                break
+            }
+        case .changed:
+            break
+        }
+    }
+
+    /// Parmak izi adımındaki "Devam et" (ilk bağlanış) ya da "Yeni anahtarı onayla" (değişmiş).
+    func approveFingerprint() {
+        approveScanned()
+        if savesAfterApproval { save() } else { step = .form }
     }
 
     /// Alınan anahtarlar kaydedilmek üzere onaylanır; kayıt "Kaydet" ile olur.
@@ -257,16 +464,29 @@ final class SSHEditorModel: ObservableObject {
         errors = [:]
         let credentials = credentialChanges()
         let port = SSHFormDraft.parsePort(form.port)
+        // Yeni sunucuda (ya da Şifresiz ve anahtarsızda) parmak izi sonraki adımda sorulur; burada eksik sayılmaz.
+        let asksFingerprint = hostKeys.isEmpty && (isNew || mode == .passwordless)
         var found = SSHFormChecks.errors(
-            mode: mode, hasHostKeys: !hostKeys.isEmpty,
+            mode: mode, hasHostKeys: !hostKeys.isEmpty || asksFingerprint,
             canLogIn: SSHCredentialPlanner.canLogIn(stored: stored, changes: credentials),
             authKind: authKind, portValid: port != nil
         )
         if let note = scanNote { found[.hostKeys] = found[.hostKeys] ?? note }
         let draft = draftServer()
-        if let draft { found.merge(localErrors(draft, credentials)) { first, _ in first } }
+        if let draft {
+            var local = localErrors(draft, credentials)
+            // Anahtar sonraki adımda alınacak; hizmetin "anahtar yok" denetimi burada engel sayılmaz.
+            if asksFingerprint { local[.hostKeys] = nil }
+            found.merge(local) { first, _ in first }
+        }
         guard found.isEmpty, let server = draft else {
             errors = found
+            // Eksik alan gelişmiş bölümdeyse açılır.
+            if found.keys.contains(.port) || found.keys.contains(.passphrase) { advancedOpen = true }
+            return
+        }
+        if asksFingerprint, step != .fingerprint {
+            beginFingerprintStep(savesAfterApproval: true)
             return
         }
         saving = true
@@ -289,9 +509,16 @@ final class SSHEditorModel: ObservableObject {
             do {
                 try await ssh.save(server, credentials: credentials)
                 clearSecrets()
-                close()
+                if isNew {
+                    savedID = server.id
+                    step = .result
+                    ssh.tryConnection(server.id)
+                } else {
+                    close()
+                }
             } catch {
                 restore(credentials)
+                if step == .fingerprint { step = .form }
                 show(error)
             }
         }

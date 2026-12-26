@@ -63,6 +63,45 @@ final class SSHConfigConnectorTests: XCTestCase {
         XCTAssertEqual(connector.status(), .notInstalled)
     }
 
+    func testMissingSSHDirectoryIsCreatedAndRemovedAgain() throws {
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sshDirectory.path))
+        let connector = connector()
+        try connector.install()
+        XCTAssertEqual(mode(sshDirectory.path), 0o700)
+        XCTAssertEqual(mode(config.path), 0o600)
+        XCTAssertNil(try connector.remove(), "yedeklenecek kullanıcı içeriği yok")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sshDirectory.path), "bizim yarattığımız boş klasör de silinir: eski hâl")
+        XCTAssertTrue(backups().isEmpty)
+    }
+
+    func testExistingSSHDirectoryIsKeptWhenWeDidNotCreateIt() throws {
+        try makeSSHDirectory()
+        let connector = connector()
+        try connector.install()
+        try connector.remove()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sshDirectory.path), "klasör bizim değildi")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: config.path))
+    }
+
+    func testCreatedSSHDirectoryStaysWhenItHasOtherFiles() throws {
+        let connector = connector()
+        try connector.install()
+        try "k".write(to: sshDirectory.appendingPathComponent("id_x"), atomically: true, encoding: .utf8)
+        try connector.remove()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sshDirectory.appendingPathComponent("id_x").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: config.path))
+    }
+
+    func testCreatedConfigWithUserEditsIsKeptOnRemove() throws {
+        let connector = connector()
+        try connector.install()
+        let installed = try String(contentsOf: config, encoding: .utf8)
+        try (installed + userConfig).write(to: config, atomically: true, encoding: .utf8)
+        try connector.remove()
+        XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), userConfig)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sshDirectory.path))
+    }
+
     func testInstallPrependsKeepsModeAndBackupThenRemoveRestoresBytes() throws {
         try makeSSHDirectory()
         let original = Data((userConfig + "Host *\n  ServerAliveInterval 30").utf8)  // son satırda satır sonu yok

@@ -33,6 +33,14 @@ final class SSHModel: ObservableObject {
         case install, remove
     }
 
+    /// "Bağlantıyı dene" sonuçları (tek satır) ve süren denemeler. Panel kapanınca sonuçlar atılır.
+    @Published private(set) var tryResults: [UUID: SSHTryResult] = [:]
+    @Published private(set) var trying: Set<UUID> = []
+    /// Bu Mac'in ssh kayıtlarını okuyan hizmet (ev klasörü enjekte edilmiştir). nil: içe aktarma yok.
+    var importer: SSHImportService?
+    /// İçe aktarma penceresini açar.
+    var openImport: () -> Void = {}
+
     /// nil: yeni sunucu.
     var openEditor: (UUID?) -> Void = { _ in }
     /// `~/.ssh/config` içinde sunucunun adresine giren bir anahtar var mı. Gerçek denetimi (salt okuma) takan taraf verir;
@@ -66,8 +74,10 @@ final class SSHModel: ObservableObject {
         states: [UUID: SSHSessionState] = [:], connector: SSHConnectorStatus? = nil,
         bypass: Set<UUID> = [], loadError: String? = nil, rowNotices: [UUID: String] = [:],
         busy: Set<UUID> = [], connectorError: String? = nil, connectorPending: ConnectorAction? = nil,
-        sessionError: String? = nil
+        sessionError: String? = nil, tryResults: [UUID: SSHTryResult] = [:], trying: Set<UUID> = []
     ) {
+        self.tryResults = tryResults
+        self.trying = trying
         self.sessionError = sessionError
         self.servers = servers
         self.sessions = sessions
@@ -173,8 +183,9 @@ final class SSHModel: ObservableObject {
     func setPanelVisible(_ visible: Bool) {
         if visible {
             Task { await reload() }
-        } else if !rowNotices.isEmpty {
-            rowNotices = [:]
+        } else {
+            if !rowNotices.isEmpty { rowNotices = [:] }
+            if !tryResults.isEmpty { tryResults = [:] }
         }
     }
 
@@ -212,6 +223,25 @@ final class SSHModel: ObservableObject {
         }
     }
 
+    // MARK: Bağlantıyı dene
+
+    /// Şifresiz: ana bağlantıyı açtırır. Şifreli: ulaşılabilirlik ve kayıtlı anahtarla eşleşme. Sunucuda komut çalıştırılmaz.
+    func tryConnection(_ id: UUID) {
+        guard let entry = entry(id), !trying.contains(id) else { return }
+        trying.insert(id)
+        tryResults[id] = nil
+        Task {
+            defer { trying.remove(id) }
+            if entry.server.mode == .passwordless {
+                tryResults[id] = SSHTryResult(state: await sessions.open(id: id))
+            } else {
+                let scan: Result<[SSHHostKey], Error>
+                do { scan = .success(try await sessions.scanHostKeys(host: entry.server.host, port: entry.server.port)) } catch { scan = .failure(error) }
+                tryResults[id] = SSHTryResult(scan: scan, stored: entry.server.hostKeys)
+            }
+        }
+    }
+
     // MARK: Pencere eylemleri
 
     /// Kayıt başarısızsa hatayı çağırana fırlatır (pencere türüne göre gösterir). Başarıda liste yenilenir.
@@ -243,6 +273,12 @@ final class SSHModel: ObservableObject {
 
     func cancelConnector() {
         connectorPending = nil
+    }
+
+    /// Sonuç adımındaki "Kur": açıklama metni onay yerine geçer, ikinci onay sorulmaz.
+    func installConnectorNow() {
+        requestConnector(.install)
+        confirmConnector()
     }
 
     /// Onaydan sonra çağrılır; onay verilmeden hiçbir şey yazılmaz.

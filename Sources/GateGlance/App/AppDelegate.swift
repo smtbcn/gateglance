@@ -50,6 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         ssh = SSHModel(servers: services.servers, sessions: services.sessions)
         ssh.bypassCheck = services.bypassCheck
+        ssh.importer = services.importer
         if let refusal = services.refusal { ssh.reportSessionError(refusal) }
         model.registrar = services.registrar
         // Yardımcıyla yeniden bağlanma tek yoldan geçer (`VPNModel.retryHelper`): VPN profilleri ve sunucu listesi birlikte yenilenir.
@@ -68,6 +69,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var bypassCheck: (@Sendable ([SSHServerEntry]) async -> Set<UUID>)?
         /// Hizmet kurulurken belli olan sorun (reddedilen deneme klasörü); panelde gösterilir.
         var refusal: String?
+        /// ssh ayarından içe aktarma. Gerçekte ev klasörünü okur, taklitte örnek liste verir.
+        var importer: SSHImportService?
     }
 
     /// Gerçek kipte sunucu kayıtları VPN ile aynı XPC istemcisidir (yeniden bağlanma ikisini birlikte kapsar) ve oturum
@@ -76,9 +79,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// VPN ile gerçek oturum katmanı o klasörde çalışır (yardımcıya hiç bağlanılmaz).
     private static func makeSSHServices(vpn: VPNService, isTestMode: Bool, testHome: String?, seedSamples: Bool) -> SSHServices {
         if let client = vpn as? XPCVPNService {
-            let manager = SSHSessionManager(configuration: .standard(), serverService: client)
+            let configuration = SSHSessionConfiguration.standard()
+            let manager = SSHSessionManager(configuration: configuration, serverService: client)
+            let importer = SSHHomeImporter(home: configuration.homeDirectory, workDirectory: configuration.layout.base.path)
             return SSHServices(
-                servers: client, sessions: manager, registrar: XPCHelperRegistrar(), bypassCheck: bypassCheck(manager), refusal: nil
+                servers: client, sessions: manager, registrar: XPCHelperRegistrar(), bypassCheck: bypassCheck(manager), refusal: nil,
+                importer: importer
             )
         }
         var refusal: String?
@@ -90,7 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         return SSHServices(
             servers: FakeSSHServerService(seed: seedSamples ? FakeSSHServerService.samples : []),
-            sessions: PreviewSSHSessionService(), registrar: nil, bypassCheck: nil, refusal: refusal
+            sessions: PreviewSSHSessionService(), registrar: nil, bypassCheck: nil, refusal: refusal, importer: PreviewSSHImporter()
         )
     }
 
@@ -120,7 +126,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         configuration.sshConfigPath = resolved + "/.ssh/config"
         configuration.homeDirectory = resolved
         let manager = SSHSessionManager(configuration: configuration, serverService: servers)
-        return .success(SSHServices(servers: servers, sessions: manager, registrar: nil, bypassCheck: bypassCheck(manager), refusal: nil))
+        let importer = SSHHomeImporter(home: resolved, workDirectory: resolved + "/.gateglance", confineToHome: true)
+        return .success(SSHServices(
+            servers: servers, sessions: manager, registrar: nil, bypassCheck: bypassCheck(manager), refusal: nil, importer: importer
+        ))
     }
 
     /// Yalnız Şifreli sunucular için: `~/.ssh/config`te ya da varsayılan anahtar dosyalarında girişe yarayan anahtar var mı.
@@ -158,6 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.windows = windows
         model.openEditor = { [weak windows] id in windows?.showEditor(for: id) }
         ssh.openEditor = { [weak windows] id in windows?.showServerEditor(for: id) }
+        ssh.openImport = { [weak windows] in windows?.showServerImport() }
         ssh.onHostKeyChanged = { [weak windows] id in windows?.showServerEditor(for: id, scanHostKey: true) }
         model.onConnected = { [weak self] in self?.notifier.requestAuthorizationIfNeeded() }
         model.onDropped = { [weak self] name in self?.notifier.notifyDropped(profileName: name) }
@@ -166,6 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menuBar.actions = PanelActions(
             editProfile: { [weak windows] id in windows?.showEditor(for: id) },
             editServer: { [weak windows] id in windows?.showServerEditor(for: id) },
+            importServers: { [weak windows] in windows?.showServerImport() },
             openSettings: { [weak windows] in windows?.showSettings() },
             quit: { NSApp.terminate(nil) }
         )

@@ -20,7 +20,8 @@ extension SnapshotMode {
         _ entries: [SSHServerEntry], simulated: Bool = true, states: [UUID: SSHSessionState] = [:],
         connector: SSHConnectorStatus? = .installed, bypass: Set<UUID> = [], loadError: String? = nil,
         rowNotices: [UUID: String] = [:], busy: Set<UUID> = [], connectorError: String? = nil,
-        connectorPending: SSHModel.ConnectorAction? = nil, sessionError: String? = nil
+        connectorPending: SSHModel.ConnectorAction? = nil, sessionError: String? = nil,
+        tryResults: [UUID: SSHTryResult] = [:], trying: Set<UUID> = []
     ) -> SSHModel {
         let servers: SSHServerService = simulated ? FakeSSHServerService(seed: []) : RealSSHStub()
         // Ayarlar penceresi açılınca durum hizmetten yeniden okunur; hizmet istenen durumu döndürmezse görüntü yanlış olur.
@@ -30,7 +31,8 @@ extension SnapshotMode {
         return SSHModel(
             servers: servers, sessions: sessions, entries: entries, states: allStates,
             connector: connector, bypass: bypass, loadError: loadError, rowNotices: rowNotices, busy: busy,
-            connectorError: connectorError, connectorPending: connectorPending, sessionError: sessionError
+            connectorError: connectorError, connectorPending: connectorPending, sessionError: sessionError,
+            tryResults: tryResults, trying: trying
         )
     }
 
@@ -69,6 +71,7 @@ extension SnapshotMode {
         writePanels(off: off, profiles: profiles, service: service, appearance: appearance, background: background, out: out)
         writeVersionApproval(profiles: profiles, appearance: appearance, background: background, out: out)
         writeEditors(profiles: profiles, appearance: appearance, background: background, out: out)
+        writeAddFlow(profiles: profiles, appearance: appearance, background: background, out: out)
 
         // Ayarlar: terminal bağlantısı durumları.
         let vpn = VPNModel(service: service, entries: profiles, status: .off, helperInfo: HelperInfo(vaultKey: .secureEnclave), helperInstalled: true)
@@ -209,8 +212,10 @@ extension SnapshotMode {
 
         func editor(_ name: String, entry: SSHServerEntry?, _ configure: (SSHEditorModel) -> Void = { _ in }) {
             let model = SSHEditorModel(ssh: ssh, entry: entry, vpnProfiles: choices)
+            // Yeni sunucuda pencere seçim adımıyla açılır; form görüntüleri doğrudan forma geçer.
+            if entry == nil { model.startManually() }
             configure(model)
-            write(ServerEditorView(model: model, maxContentHeight: nil).background(background), appearance: appearance, to: out("sunucu-\(name)"))
+            write(ServerEditorView(model: model, ssh: ssh, maxContentHeight: nil).background(background), appearance: appearance, to: out("sunucu-\(name)"))
         }
         func filled(_ model: SSHEditorModel) {
             model.form = SSHFormDraft(alias: "sunucu3", host: "sunucu3.example.com", port: "22", username: "deneme")
@@ -250,27 +255,33 @@ extension SnapshotMode {
         editor("anahtar-aliniyor", entry: nil) { model in
             filled(model)
             model.scan = .scanning
+            model.step = .fingerprint
         }
         editor("anahtar-onayi", entry: nil) { model in
             filled(model)
             let keys = PreviewSSHSamples.scannedKeys
             model.scan = .done(keys, SSHHostKeyComparison.compare(stored: [], scanned: keys))
+            model.step = .fingerprint
         }
         editor("anahtar-ayni", entry: samples[0]) { model in
             let keys = PreviewSSHSamples.scannedKeys
             model.scan = .done(keys, SSHHostKeyComparison.compare(stored: samples[0].server.hostKeys, scanned: keys))
+            model.step = .fingerprint
         }
         editor("anahtar-degisti", entry: samples[1]) { model in
             let keys = PreviewSSHSamples.scannedKeys
             model.scan = .done(keys, SSHHostKeyComparison.compare(stored: samples[1].server.hostKeys, scanned: keys))
+            model.step = .fingerprint
         }
         editor("anahtar-hata", entry: nil) { model in
             filled(model)
             model.scan = .failed(SSHPresentation.failureText(SSHServiceError.helperUnavailable, action: .scanHostKey))
+            model.step = .fingerprint
         }
         editor("anahtar-hata-ulasilamadi", entry: nil) { model in
             filled(model)
             model.scan = .failed(SSHPresentation.failureText(SSHConnectorSample.failure, action: .scanHostKey))
+            model.step = .fingerprint
         }
     }
 }
@@ -287,7 +298,7 @@ extension SnapshotMode {
         let samples = PreviewSSHSamples.entries()
         let model = SSHEditorModel(ssh: sshModel(samples), entry: samples[0])
         for limit in [CGFloat(400), 600, 2000] {
-            let controller = NSHostingController(rootView: ServerEditorView(model: model, maxContentHeight: limit))
+            let controller = NSHostingController(rootView: ServerEditorView(model: model, ssh: sshModel(samples), maxContentHeight: limit))
             controller.sizingOptions = [.preferredContentSize]
             let size = controller.view.fittingSize
             print("Sunucu penceresi: sınır=\(Int(limit)) boyut=\(Int(size.width))x\(Int(size.height))")

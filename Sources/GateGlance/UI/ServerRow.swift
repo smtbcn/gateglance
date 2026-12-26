@@ -165,6 +165,10 @@ struct ServerRow: View {
             line(symbol: "exclamationmark.triangle.fill", tone: .warning, text: notice, lines: 3)
         } else if isBusy {
             line(symbol: nil, tone: .neutral, text: "Uygulanıyor…", lines: 1)
+        } else if ssh.trying.contains(entry.id) {
+            line(symbol: nil, tone: .neutral, text: "Deneniyor…", lines: 1)
+        } else if let result = ssh.tryResults[entry.id] {
+            line(symbol: result.isSuccess ? "checkmark.circle.fill" : "xmark.octagon.fill", tone: result.isSuccess ? .good : .danger, text: result.text, lines: 2)
         } else {
             // Uyarılar kısaltılmaz: gerekirse ikinci satıra sarar.
             line(symbol: Self.symbol(status.tone), tone: status.tone, text: status.text, lines: status.tone == .neutral || status.tone == .good ? 1 : 2)
@@ -224,6 +228,8 @@ struct ServerRow: View {
         }
         .pickerStyle(.inline)
         Divider()
+        Button("Bağlantıyı dene") { ssh.tryConnection(entry.id) }
+            .disabled(ssh.trying.contains(entry.id))
         Button("Düzenle…", action: edit)
     }
 }

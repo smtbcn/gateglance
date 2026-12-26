@@ -74,6 +74,11 @@ actor PreviewSSHSessionService: SSHSessionService {
         for continuation in continuations.values { continuation.yield(states) }
     }
 
+    func open(id: UUID) async -> SSHSessionState {
+        try? await Task.sleep(for: delay)
+        return states[id] ?? .failed(.unreachable)
+    }
+
     func scanHostKeys(host: String, port: Int) async throws -> [SSHHostKey] {
         try await Task.sleep(for: delay)
         return keys
@@ -118,4 +123,37 @@ struct PreviewHelperRegistrar: HelperRegistering {
         try await Task.sleep(for: .milliseconds(500))
         if let failure { throw failure }
     }
+}
+
+/// Deneme kipi ve anlık görüntüler için içe aktarma taklidi: gerçek `~/.ssh` hiç okunmaz, ağa çıkılmaz.
+/// Parmak izi sonucu ada göre değişir: "-yeni" known_hosts'ta yok, "-degisti" uyuşmuyor, "-iptal" iptal edilmiş.
+struct PreviewSSHImporter: SSHImportService {
+    var candidates: [SSHImportCandidate] = PreviewSSHImporter.samples
+    var keys: [SSHHostKey] = PreviewSSHSamples.scannedKeys
+
+    static let samples: [SSHImportCandidate] = [
+        SSHImportCandidate(name: "sunucu3", host: "sunucu3.example.com", user: "deneme", identityFile: "/ornek/.ssh/id_ed25519"),
+        SSHImportCandidate(name: "web-yeni", host: "web.example.com", port: 2222, user: "deneme", identityFile: "/ornek/.ssh/id_ed25519"),
+        SSHImportCandidate(name: "veritabani", host: "db.example.com", user: "deneme"),
+        SSHImportCandidate(
+            name: "uzak-ofis", host: "uzak.example.com", user: "deneme",
+            unsupportedReason: "ProxyJump kullanıyor; GateGlance henüz desteklemiyor."
+        ),
+    ]
+
+    var sshDirectory: String? { nil }
+
+    func listCandidates() async -> SSHImportListing { SSHImportListing(candidates: candidates) }
+    func configHostNames() async -> Set<String> { Set(candidates.map(\.name)) }
+
+    func inspectHostKeys(_ candidate: SSHImportCandidate) async throws -> SSHHostKeyInspection {
+        try? await Task.sleep(for: .milliseconds(300))
+        if candidate.name.hasSuffix("-yeni") { return SSHHostKeyInspection(scanned: keys, verdict: .unknown) }
+        if candidate.name.hasSuffix("-degisti") { return SSHHostKeyInspection(scanned: keys, verdict: .mismatch(known: [PreviewSSHSamples.staleEd25519])) }
+        if candidate.name.hasSuffix("-iptal") { return SSHHostKeyInspection(scanned: keys, verdict: .revoked) }
+        return SSHHostKeyInspection(scanned: keys, verdict: .matches(keys))
+    }
+
+    func readKey(path: String) throws -> Data { Data() }
+    func keyFiles() async -> [SSHKeyFileInfo] { [] }
 }

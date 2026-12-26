@@ -50,6 +50,8 @@ public protocol SSHSessionService: Sendable {
     /// Sunucu listesi değişince çağrılır; kapanan, silinen ya da kipi değişen sunucunun açık bağlantısı kesilir.
     func serversChanged(_ entries: [SSHServerEntry]) async
     func close(id: UUID) async
+    /// "Bağlantıyı dene": Şifresiz sunucunun ana bağlantısını açtırır (sunucuda komut çalıştırılmaz) ve sonucu döndürür.
+    func open(id: UUID) async -> SSHSessionState
     /// Sunucuya bağlanıp anahtarlarını okur; kaydetmez.
     func scanHostKeys(host: String, port: Int) async throws -> [SSHHostKey]
     func stateUpdates() async -> AsyncStream<[UUID: SSHSessionState]>
