@@ -31,10 +31,12 @@ final class SignalSafetyTests: XCTestCase {
     private func swiftFiles(under folder: String) -> [URL] { SourceScan.swiftFiles(under: folder) }
     private func code(of url: URL) -> [String] { SourceScan.code(of: url) }
 
-    /// `kill(`/`killpg(` yalnız iki yerde olabilir: kimlik denetimli `TunnelController.signalTracked` ve testlerin tek yardımcısı.
-    func testKillCallsExistOnlyInTheTwoGuardedPlaces() throws {
+    /// `kill(`/`killpg(` yalnız üç yerde olabilir: kimlik denetimli `TunnelController.signalTracked`, yine kimlik denetimli
+    /// `ProcessControl.signal` (SSH çocukları) ve testlerin tek yardımcısı.
+    func testKillCallsExistOnlyInTheGuardedPlaces() throws {
         let allowed: [String: Int] = [
             "Sources/GateGlanceHelperCore/TunnelController.swift": 1,
+            "Sources/GateGlanceSSH/ChildProcess.swift": 1,
             "Tests/GateGlanceHelperCoreTests/TestSupport.swift": 1,
         ]
         let pattern = try NSRegularExpression(pattern: #"(?<![A-Za-z0-9_.])(kill|killpg)\s*\("#)

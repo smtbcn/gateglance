@@ -126,17 +126,19 @@ Hassas işlemler Touch ID ya da Mac şifresi ister; onayı yardımcı doğrular 
 
 ## 5. `ssh sunucu1` nasıl çalışır
 
-`~/.ssh/config` başına, kullanıcı onayıyla ve yedek alınarak eklenir:
+`~/.ssh/config` başına, kullanıcı onayıyla ve yedek alınarak (`config.gateglance-yedek-<tarih>`, 0600) eklenir. Yazmadan önce yeni dosya `ssh -G` ile denetlenir; dosya bir simge bağıysa hedefi düzenlenir. Kaldırma yalnız bu bloğu siler.
 
 ```
-Match exec "/Applications/GateGlance.app/Contents/MacOS/gg-ssh hazirla '%n'"
-  Include ~/.gateglance/run/%n.conf
+# >>> GateGlance >>> (uygulama yönetir; elle değiştirmeyin)
+Match exec "test -x '/Applications/GateGlance.app/Contents/MacOS/gg-ssh' && '/Applications/GateGlance.app/Contents/MacOS/gg-ssh' hazirla '%n'"
+  Include "/Users/<kullanıcı>/.gateglance/run/%n.conf"
 Match all
+# <<< GateGlance <<<
 ```
 
-1. `ssh` bağlanmadan önce `gg-ssh` komutunu çalıştırır.
-2. Ad uygulamada yoksa komut "hayır" der ve `ssh` eskisi gibi davranır.
-3. Ad varsa uygulama o sunucunun ayarını 0700 klasörde 0600 bir dosyaya yazar, `ssh` okur, dosya birkaç saniye sonra silinir.
+1. `ssh` bağlanmadan önce `gg-ssh hazirla <ad>` çalıştırır. `gg-ssh` `~/.gateglance/s` soketine sorar.
+2. Ad kayıtlı değilse, uygulama kapalıysa, paket silinmişse (`test -x` sessizce eşleşmez) ya da uygulama 2 sn içinde yanıt vermezse komut "hayır" der, `ssh` kullanıcının kendi ayarıyla eskisi gibi davranır. Çıktıya satır eklenmez; uygulama yokken ek süre 1 sn'nin altında, donmuş uygulamada en çok ~2 sn.
+3. Ad kayıtlıysa uygulama o sunucunun ayarını 0700 klasörde 0600 bir dosyaya yazar, `ssh` okur, dosya 10 sn sonra silinir. Ana bağlantı açılacaksa uygulama önce "kapalı" yer tutucu ayarı yazar ve "bekle" der; açılış bitince (en çok 20 sn) dosyayı gerçek ayarla değiştirir. Böylece ad kayıtlıyken `ssh` hiçbir durumda kullanıcının anahtarlarıyla yedek girişe düşmez.
 
 `%n` kabuktan geçer ve dosya yolunun parçası olur. Bağlantı kurmadan denendi (OpenSSH 10.3) [Ö]:
 
@@ -144,7 +146,7 @@ Match all
 - `*` adı tırnaksız `%n` ile kabukta dosya adlarına açılıyor. Bu yüzden `'%n'` tırnaklı yazılır.
 - `../ad` komuta ulaşıyor. Komut "evet" derse `ssh` klasör dışındaki dosyayı okuyor; `*` da klasördeki başka bir sunucunun ayarını okutuyor.
 
-`gg-ssh` bu nedenle adı yalnız kayıtlı kısa adlarla birebir karşılaştırır; dosya yolunu gelen addan değil kayıttan üretir. Eşleşme yoksa "hayır" der. Kısa ad `.` veya `-` ile başlayamaz.
+`gg-ssh` bu nedenle adı `[A-Za-z0-9_][A-Za-z0-9._-]{0,63}` dışında uygulamaya hiç sormaz; uygulama adı kayıtlı kısa adlarla birebir karşılaştırır ve dosya yolunu kayıttan üretir. Yalnız büyük/küçük harfle ayrılan iki kayıt varsa ikisi de "kapalı" ayar alır (macOS dosya sistemi bu iki dosyayı ayırmaz). `ProxyCommand` ve `Match exec` kullanıcının `$SHELL`'iyle çalışır; üretilen satırlar bash, zsh ve fish (3.0 ve sonrası) için aynı anlamı taşıyan tek tırnaklı biçimdedir.
 
 Dosyada şifre veya anahtar olmaz. Adres, kullanıcı ve port kısa süre diskte durur; bunları `ssh -G sunucu1` da gösterir. Yani bu alanlar terminalden gizlenmiş sayılmaz.
 
@@ -163,7 +165,7 @@ Dosyada şifre veya anahtar olmaz. Adres, kullanıcı ve port kısa süre diskte
 | Anahtarı `ssh-add -` ile diske yazmadan ajana verme | Çalıştı |
 | `gg-ssh` benzeri basit betiğin her `ssh` çağrısına eklediği süre | Yaklaşık 5 ms |
 
-Şifreyle kimlik doğrulayan bir sunucu denenmedi: root olmayan `sshd` Mac hesabının şifresini doğrulayamıyor, denemelerde parolalı anahtar kullanıldı. 2. bölümün ilk işi şifre kabul eden yerel bir test sunucusu kurmak.
+Şifreyle kimlik doğrulayan gerçek bir sunucu hâlâ denenmedi: root olmayan `sshd` Mac hesabının şifresini doğrulayamıyor, bu Mac'te Docker imajı ve paramiko da yok. Testlerde parola yolu gerçek `ssh-add` ve parolalı anahtarla, şifre yolu ise askpass'i gerçek `ssh` gibi kendi çocuğu olarak çağıran sahte bir `ssh` ile sınanıyor. Şifre kabul eden yerel bir test sunucusu hâlâ açık iş.
 
 ### Seçenekler
 
@@ -179,17 +181,22 @@ Dosyada şifre veya anahtar olmaz. Adres, kullanıcı ve port kısa süre diskte
 
 | | Şifreli | Şifresiz | Erişim kapalı |
 |---|---|---|---|
-| Üretilen ayar | `PubkeyAuthentication no`, `IdentityAgent none`, `ControlPath none`, yalnız şifre yöntemleri | `ControlPath` = uygulamanın ana bağlantısı | Hemen hata veren `ProxyCommand` |
-| `ssh sunucu1` | Terminal şifreyi sorar | Kendiliğinden girer | "Erişim GateGlance'te kapalı" |
+| Üretilen ayar | `PubkeyAuthentication no`, `IdentityAgent none`, `IdentityFile none`, `ControlPath none`, yalnız şifre yöntemleri | `ControlPath` = uygulamanın ana bağlantısı, `BatchMode yes`, yedek giriş yöntemleri kapalı | Adres yazılmaz, hemen hata veren `ProxyCommand` |
+| `ssh sunucu1` | Terminal şifreyi sorar | Kendiliğinden girer | "GateGlance: 'sunucu1' için erişim kapalı. Uygulamadan açabilirsiniz." |
 | `BatchMode=yes` | Hata verir, istenen davranış bu | Çalışır | Hata verir |
-| Kasadaki şifre | Bağlantı için verilmez | Yalnız uygulamanın başlattığı `ssh` alır | Verilmez |
+| Kasadaki şifre | Bağlantı için verilmez | Yalnız uygulamanın başlattığı `ssh` ya da `ssh-add` alır | Verilmez |
 
-Ana bağlantı ilk `ssh` çağrısında açılır. Askpass isteğini yanıtlamadan önce uygulama, soran sürecin özeti derlemede uygulamaya yazılmış `gg-ssh` ikilisi ve ebeveyninin kendi başlattığı `ssh` olduğunu denetler. Sunucunun anahtarı ilk bağlantıda pencerede onaylatılır ve kasada tutulur; değişirse bağlantı durur.
+Sunucu anahtarı onaylıysa ayar `HostKeyAlias gg-<kimlik>`, uygulamanın yazdığı tek satırlık `UserKnownHostsFile` ve `StrictHostKeyChecking yes` içerir; anahtar değişirse bağlantı durur. Şifreli kayıtta onaylı anahtar yoksa bu satırlar yazılmaz ve `ssh`'ın normal sorusu kalır. Hiçbir üretilen ayar `StrictHostKeyChecking no`/`accept-new` içermez.
+
+Ana bağlantı ilk `ssh` çağrısında açılır; ayar dosyası değil, `ssh -F /dev/null` ve komut satırı seçenekleriyle kurulur, kullanıcının ayarı karışmaz. Askpass isteğini yanıtlamadan önce uygulama sırayla denetler: numara açık bir denemeye ait mi, soran sürecin ebeveyni o deneme için başlatılan `ssh`/`ssh-add` mi (pid ve başlangıç zamanı), soran süreç derlemede Info.plist'e yazılmış özetle imzalı `gg-ssh` mi, istem beklenen türde mi (şifre ya da anahtar parolası; evet/hayır ve parmak izi soruları hiç yanıtlanmaz). Sır bir kez verilir. Yanlış ebeveynden gelen istek denemeyi bozmaz; özet tutmazsa deneme biter ve ayar "şifre aktarılamadı" iletisiyle kapanır. Yanlış şifre ya da parola kasadaki değer değişene kadar yeniden gönderilmez (hesap kilitlenmesin).
+
+Kayıtlı ama ana bağlantısı açılamayan sunucu (ulaşılamıyor, zaman aşımı, yanlış şifre, anahtar değişti) nedenini söyleyen "kapalı" ayar alır; `ssh` istem beklemeden hata verir.
 
 Sınırlar:
 
 - 10'dan fazla eşzamanlı oturumda fazlası reddedilir. Gerekirse sunucu başına ikinci ana bağlantı açılır.
-- Uygulama kapalıyken kayıtlı adlar çalışmaz. `gg-ssh` uygulamayı arka planda başlatmayı dener.
+- Uygulama kapalıyken kayıtlı adlar GateGlance üzerinden çalışmaz; `ssh` kullanıcının kendi ayarıyla eskisi gibi davranır. `gg-ssh` uygulamayı başlatmaz.
+- Uyku ve ağ değişikliğinde kopan ana bağlantı `ServerAliveInterval 10`, `ServerAliveCountMax 3` ile en geç ~30 sn'de fark edilir; sonraki `ssh` yenisini açar.
 - Kendi SSH kütüphanesini kullanan programlar (bazı veritabanı ve FTP istemcileri) bu düzenden yararlanamaz.
 
 ## 6. Tehdit modeli

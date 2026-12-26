@@ -1,0 +1,727 @@
+import CryptoKit
+import Darwin
+import Foundation
+import GateGlanceCore
+
+/// Yöneticinin yolları ve araçları. Üretimde `standard()`; testler geçici klasörler verir.
+public struct SSHSessionConfiguration: Sendable {
+    public var layout: SSHRunLayout
+    /// Paketteki `Contents/MacOS/gg-ssh`.
+    public var ggSSHPath: String
+    /// `~/.ssh/config` (bağlayıcı ve "anahtarla atlanabilir" denetimi).
+    public var sshConfigPath: String
+    public var homeDirectory: String
+    /// Askpass yanıtı için beklenen gg-ssh özeti. Boşsa askpass kapalıdır (şifreli giriş açılamaz).
+    public var codeIdentity: GGSSHCodeIdentity
+    public var sshPath = "/usr/bin/ssh"
+    public var sshAgentPath = "/usr/bin/ssh-agent"
+    public var sshAddPath = "/usr/bin/ssh-add"
+    public var sshKeyscanPath = "/usr/bin/ssh-keyscan"
+    /// `hazirla`nın ana bağlantıyı en çok bekleyeceği süre.
+    public var openTimeout: TimeInterval = 20
+    /// Üretilen ayar dosyasının diskte kalma süresi.
+    public var runFileLifetime: TimeInterval = 10
+
+    public init(layout: SSHRunLayout, ggSSHPath: String, sshConfigPath: String, homeDirectory: String, codeIdentity: GGSSHCodeIdentity) {
+        self.layout = layout
+        self.ggSSHPath = ggSSHPath
+        self.sshConfigPath = sshConfigPath
+        self.homeDirectory = homeDirectory
+        self.codeIdentity = codeIdentity
+    }
+
+    /// Üretim ayarı: `~/.gateglance`, paketteki gg-ssh, `~/.ssh/config`, özet uygulamanın kendi imzasından.
+    /// Ev klasörü HOME'dan değil kullanıcı veritabanından okunur (ssh de `~`'yi böyle açar).
+    public static func standard(bundle: Bundle = .main) -> SSHSessionConfiguration {
+        let home: String
+        if let entry = getpwuid(getuid()), let directory = entry.pointee.pw_dir {
+            home = String(cString: directory)
+        } else {
+            home = NSHomeDirectory()
+        }
+        let executableDirectory = bundle.executableURL?.deletingLastPathComponent()
+            ?? bundle.bundleURL.appendingPathComponent("Contents/MacOS")
+        return SSHSessionConfiguration(
+            layout: SSHRunLayout(base: URL(fileURLWithPath: home).appendingPathComponent(".gateglance")),
+            ggSSHPath: executableDirectory.appendingPathComponent("gg-ssh").path,
+            sshConfigPath: home + "/.ssh/config",
+            homeDirectory: home,
+            codeIdentity: .fromOwnSignature()
+        )
+    }
+}
+
+public enum SSHSessionError: Error, Equatable, Sendable {
+    /// Başka bir uygulama örneği soketi dinliyor.
+    case alreadyRunning
+    case insecureDirectory
+    case pathTooLong
+    case socketUnavailable
+
+    public var message: String {
+        switch self {
+        case .alreadyRunning: return "GateGlance'in başka bir kopyası SSH soketini kullanıyor."
+        case .insecureDirectory: return "~/.gateglance klasörü güvenli değil (sahibi ya da türü uygun değil)."
+        case .pathTooLong: return "Ev klasörü yolu çok uzun; SSH soketi açılamıyor."
+        case .socketUnavailable: return "SSH soketi açılamadı."
+        }
+    }
+}
+
+/// Şifresiz sunucuların ana bağlantılarını, gg-ssh soketini ve `~/.ssh/config` bağlayıcısını yönetir.
+///
+/// - Ana bağlantı ilk `ssh sunucu1` çağrısında açılır (`/usr/bin/ssh -F /dev/null -N -M`, temiz ortam); aynı sunucu
+///   için eşzamanlı istekler tek açılışı bekler.
+/// - Sır yalnız açılış sırasında `loginSecret` ile istenir, deneme bitince bırakılır (`Secret` kendini sıfırlar).
+///   Şifre askpass ile, anahtar geçici `ssh-agent`'a stdin'den verilir; anahtar diske yazılmaz.
+/// - Yanlış şifrede yeniden deneme yok: aynı sır kasada durdukça (anahtarlı özetle karşılaştırılır) şifre yeniden
+///   yollanmaz. Kayıt değişince, sır değişince ya da `close(id:)` çağrılınca engel kalkar.
+/// - Kopan bağlantı (`ServerAliveInterval`) kapanmış sayılır ve sonraki `ssh` çağrısında yeniden açılır.
+public actor SSHSessionManager: SSHSessionService {
+    public nonisolated let configuration: SSHSessionConfiguration
+    private let serverService: SSHServerService
+    private let builder: SSHConfigBuilder
+    private var layout: SSHRunLayout { configuration.layout }
+
+    private var running = false
+    private var entries: [SSHServerEntry] = []
+    private var masters: [UUID: Master] = [:]
+    private var openings: [UUID: Task<SSHSessionState, Never>] = [:]
+    private var states: [UUID: SSHSessionState] = [:]
+    private var closedReasons: [UUID: SSHClosedReason] = [:]
+    private var blocks: [UUID: Block] = [:]
+    private var attempts: [String: AskpassAttempt] = [:]
+    private var children: [Int32: ChildProcess] = [:]
+    private var registry: ProcessRegistry
+    private var socketServer: GGSocketServer?
+    private var observers: [UUID: AsyncStream<[UUID: SSHSessionState]>.Continuation] = [:]
+    private var runFileStamps: [String: Int] = [:]
+    private var counter = 0
+    private let fingerprintKey = SymmetricKey(size: .bits256)
+
+    // Testler için sayaçlar.
+    private(set) var masterSpawnCount = 0
+    private(set) var loginSecretRequests = 0
+    private(set) var keyAddCount = 0
+    private(set) var prepareRequests = 0
+    private(set) var askpassAnswers = 0
+    private(set) var askpassRefusals = 0
+
+    struct Master {
+        let process: ChildProcess
+        let server: SSHServer
+        let controlPath: String
+        let generation: Int
+    }
+
+    enum Block: Equatable {
+        /// Bu sırla giriş reddedildi; sır değişmedikçe yeniden denenmez.
+        case wrongCredentials(Data)
+        /// Sunucu anahtarı kayıttakiyle uyuşmadı; kayıt değişmedikçe yeniden denenmez.
+        case hostKeyChanged(SSHServer)
+    }
+
+    /// Bir askpass hakkı: yalnız bu süreç (pid + başlangıç zamanı), yalnız bu istem türü, en çok `remaining` kez.
+    final class AskpassAttempt {
+        let process: SSHProcessIdentity
+        let kind: AskpassVerifier.PromptKind
+        let secret: Secret?
+        var remaining: Int
+        var delivered = false
+        var verificationFailed = false
+
+        init(process: SSHProcessIdentity, kind: AskpassVerifier.PromptKind, secret: Secret?) {
+            self.process = process
+            self.kind = kind
+            self.secret = secret
+            remaining = secret == nil ? 0 : 1
+        }
+    }
+
+    public init(configuration: SSHSessionConfiguration, serverService: SSHServerService) {
+        self.configuration = configuration
+        self.serverService = serverService
+        builder = SSHConfigBuilder(layout: configuration.layout, ggSSHPath: configuration.ggSSHPath)
+        registry = ProcessRegistry(file: configuration.layout.registryPath)
+    }
+
+    // MARK: Yaşam döngüsü
+
+    public func start() async throws {
+        guard !running else { return }
+        do {
+            try layout.validate()
+        } catch {
+            throw SSHSessionError.pathTooLong
+        }
+        do {
+            for directory in [layout.base.path, layout.runDirectory, layout.masterDirectory, layout.knownHostsDirectory] {
+                try PrivateFiles.ensureDirectory(directory)
+            }
+        } catch {
+            throw SSHSessionError.insecureDirectory
+        }
+        let server = GGSocketServer(path: layout.socketPath, handlers: GGSocketHandlers(
+            prepare: { [weak self] alias, wait in await self?.prepare(alias: alias, wait: wait) ?? false },
+            askpass: { [weak self] peer, nonce, prompt in await self?.answerAskpass(peer: peer, nonce: nonce, prompt: prompt) }
+        ))
+        do {
+            try server.start()
+        } catch GGSocketServer.StartError.alreadyRunning {
+            throw SSHSessionError.alreadyRunning
+        } catch {
+            throw SSHSessionError.socketUnavailable
+        }
+        // Soket bizde: önceki (çökmüş) çalışmadan kalanlar temizlenir.
+        registry.cleanUpPreviousRun()
+        cleanStaleFiles()
+        socketServer = server
+        running = true
+        if let list = try? await serverService.servers() { entries = list }
+    }
+
+    public func stop() async {
+        guard running else { return }
+        running = false
+        socketServer?.stop()
+        socketServer = nil
+        attempts.removeAll()
+        let live = Array(children.values)
+        for child in live { await child.terminate(grace: 1) }
+        for (id, master) in masters {
+            unlink(master.controlPath)
+            states[id] = .closed
+        }
+        masters.removeAll()
+        children.removeAll()
+        cleanStaleFiles()
+        for id in states.keys { states[id] = .closed }
+        emit()
+    }
+
+    public func serversChanged(_ newEntries: [SSHServerEntry]) async {
+        let old = entries
+        entries = newEntries
+        let current = Dictionary(newEntries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for (id, master) in masters {
+            guard let entry = current[id], Self.compatible(master.server, entry.server) else {
+                await closeMaster(id)
+                continue
+            }
+        }
+        for entry in old where current[entry.id] != entry {
+            // Değişen ya da silinen kaydın ayar dosyası silinir; engeller kalkar (kullanıcı düzeltmiş olabilir).
+            removeRunFile(alias: entry.server.alias)
+            blocks[entry.id] = nil
+            if current[entry.id] == nil {
+                states[entry.id] = nil
+                closedReasons[entry.id] = nil
+            }
+        }
+        emit()
+    }
+
+    public func close(id: UUID) async {
+        blocks[id] = nil
+        await closeMaster(id)
+        if states[id] != nil { setState(id, .closed) }
+    }
+
+    public func scanHostKeys(host: String, port: Int) async throws -> [SSHHostKey] {
+        try await SSHHostKeyScanner.scan(host: host, port: port, keyscanPath: configuration.sshKeyscanPath)
+    }
+
+    public func stateUpdates() async -> AsyncStream<[UUID: SSHSessionState]> {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream.makeStream(of: [UUID: SSHSessionState].self, bufferingPolicy: .bufferingNewest(1))
+        observers[id] = continuation
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.removeObserver(id) }
+        }
+        continuation.yield(states)
+        return stream
+    }
+
+    // MARK: Bağlayıcı
+
+    public nonisolated var connector: SSHConfigConnector {
+        SSHConfigConnector(
+            configPath: configuration.sshConfigPath, ggSSHPath: configuration.ggSSHPath,
+            runDirectory: configuration.layout.runDirectory, sshPath: configuration.sshPath
+        )
+    }
+
+    public func connectorStatus() async -> SSHConnectorStatus {
+        connector.status()
+    }
+
+    public func installConnector() async throws {
+        let connector = self.connector
+        try await Task.detached { _ = try connector.install() }.value
+    }
+
+    public func removeConnector() async throws {
+        let connector = self.connector
+        try await Task.detached { _ = try connector.remove() }.value
+    }
+
+    /// `~/.ssh/config` bu sunucuya anahtarla girmeye izin veriyor olabilir mi (yalnız bool).
+    public nonisolated func keyBypassPossible(for server: SSHServer) -> Bool {
+        SSHKeyBypassCheck.hasUsableKey(
+            configPath: configuration.sshConfigPath, host: server.host, port: server.port,
+            username: server.username, homeDirectory: configuration.homeDirectory
+        )
+    }
+
+    // MARK: hazirla
+
+    /// gg-ssh `hazirla`. Ad kayıtlıysa ayar dosyasını yazar ve true döner; değilse false (ssh normal davranır).
+    func prepare(alias: String, wait: @escaping @Sendable () -> Void) async -> Bool {
+        prepareRequests += 1
+        guard running, SSHConfigValues.isValidAlias(alias), let entry = entries.first(where: { $0.server.alias == alias }) else {
+            return false
+        }
+        if let immediate = immediateConfig(for: entry) { return writeRun(entry.server, immediate) }
+        // Şifresiz, ana bağlantı yok: yer tutucu "kapalı" ayar yazılır, gg-ssh'e "bekle" denir. Yanıt gelmese de
+        // ssh yer tutucuyu okur ve kullanıcının anahtarlarıyla yedek girişe düşmez.
+        _ = writeRun(entry.server, .closed(.timeout))
+        wait()
+        let result = await ensureMaster(entry)
+        guard running, let current = entries.first(where: { $0.id == entry.id }), current.server.alias == alias else {
+            removeRunFile(alias: alias)
+            return false
+        }
+        if let immediate = immediateConfig(for: current) { return writeRun(current.server, immediate) }
+        switch result {
+        case .failed(let failure):
+            return writeRun(current.server, .closed(closedReasons[current.id] ?? SSHClosedReason(failure)))
+        default:
+            return writeRun(current.server, .closed(.notOpen))
+        }
+    }
+
+    /// Beklemeden verilebilecek ayar; şifresiz sunucunun ana bağlantısı açılmalıysa nil.
+    private func immediateConfig(for entry: SSHServerEntry) -> SSHRunConfigKind? {
+        let server = entry.server
+        if entries.contains(where: { $0.id != server.id && $0.server.alias.lowercased() == server.alias.lowercased() }) {
+            return .closed(.nameConflict)
+        }
+        guard server.accessEnabled else { return .closed(.accessDisabled) }
+        guard SSHConfigValues.isValidHost(server.host), SSHConfigValues.isValidUser(server.username),
+              SSHConfigValues.isValidPort(server.port),
+              server.hostKeys.allSatisfy({ (try? SSHConfigValues.parseHostKey($0)) != nil }) else {
+            return .closed(.invalidRecord)
+        }
+        if !server.hostKeys.isEmpty {
+            guard (try? writeKnownHosts(server)) != nil else { return .closed(.invalidRecord) }
+        }
+        switch server.mode {
+        case .prompt:
+            return .prompt
+        case .passwordless:
+            guard !server.hostKeys.isEmpty else { return .closed(.hostKeyMissing) }
+            return masterIsUsable(server) ? .passwordless : nil
+        }
+    }
+
+    private func writeRun(_ server: SSHServer, _ kind: SSHRunConfigKind) -> Bool {
+        do {
+            let text = try builder.runConfig(for: server, kind: kind)
+            try PrivateFiles.ensureDirectory(layout.runDirectory)
+            try PrivateFiles.writeAtomically(Data(text.utf8), to: layout.runFile(alias: server.alias))
+        } catch {
+            if case .closed = kind { return false }
+            return writeRun(server, .closed(.invalidRecord))
+        }
+        counter += 1
+        let stamp = counter
+        let alias = server.alias
+        runFileStamps[alias] = stamp
+        let lifetime = configuration.runFileLifetime
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(lifetime))
+            await self?.expireRunFile(alias: alias, stamp: stamp)
+        }
+        return true
+    }
+
+    private func expireRunFile(alias: String, stamp: Int) {
+        guard runFileStamps[alias] == stamp else { return }
+        removeRunFile(alias: alias)
+    }
+
+    private func removeRunFile(alias: String) {
+        guard SSHConfigValues.isValidAlias(alias) else { return }
+        runFileStamps[alias] = nil
+        unlink(layout.runFile(alias: alias))
+    }
+
+    private func writeKnownHosts(_ server: SSHServer) throws {
+        try PrivateFiles.ensureDirectory(layout.knownHostsDirectory)
+        try PrivateFiles.writeAtomically(Data(try builder.knownHosts(for: server).utf8), to: layout.knownHostsFile(for: server.id))
+    }
+
+    // MARK: Ana bağlantı
+
+    private static func compatible(_ open: SSHServer, _ current: SSHServer) -> Bool {
+        current.accessEnabled && current.mode == .passwordless && !SSHServerChangePolicy.destinationChanged(existing: open, new: current)
+    }
+
+    private func stillWanted(_ server: SSHServer) -> Bool {
+        guard running, let current = entries.first(where: { $0.id == server.id }) else { return false }
+        return Self.compatible(server, current.server)
+    }
+
+    private func masterIsUsable(_ server: SSHServer) -> Bool {
+        guard let master = masters[server.id], !master.process.hasExited, Self.compatible(master.server, server),
+              let info = PrivateFiles.lstatInfo(master.controlPath) else { return false }
+        return (info.st_mode & S_IFMT) == S_IFSOCK
+    }
+
+    private func ensureMaster(_ entry: SSHServerEntry) async -> SSHSessionState {
+        let id = entry.id
+        if let task = openings[id] { return await task.value }
+        if masterIsUsable(entry.server) { return .open }
+        if case .hostKeyChanged(let blocked) = blocks[id], blocked == entry.server {
+            closedReasons[id] = .hostKeyChanged
+            return .failed(.hostKeyChanged)
+        }
+        counter += 1
+        let generation = counter
+        let task = Task { await self.openMaster(entry, generation: generation) }
+        openings[id] = task
+        setState(id, .opening)
+        let result = await task.value
+        openings[id] = nil
+        // Açıldıktan hemen sonra düşmüş olabilir: durum ana bağlantının gerçek varlığından okunur.
+        setState(id, masters[id] != nil ? .open : (result == .open ? .closed : result))
+        return result
+    }
+
+    private func openMaster(_ entry: SSHServerEntry, generation: Int) async -> SSHSessionState {
+        let server = entry.server
+        closedReasons[server.id] = nil
+        loginSecretRequests += 1
+        let secret: SSHLoginSecret
+        do {
+            secret = try await serverService.loginSecret(id: server.id)
+        } catch let error as SSHServiceError {
+            if error == .accessDenied { closedReasons[server.id] = .accessDisabled }
+            if error == .secretMissing { closedReasons[server.id] = .secretMissing }
+            return .failed(.other(error.message))
+        } catch {
+            return .failed(.other(SSHServiceError.helperUnavailable.message))
+        }
+        guard stillWanted(server) else { return .closed }
+        let fingerprint = credentialFingerprint(secret)
+        if case .wrongCredentials(let blocked) = blocks[server.id], blocked == fingerprint {
+            return .failed(.wrongCredentials)
+        }
+        blocks[server.id] = nil
+        guard secret.password != nil || secret.privateKey != nil else {
+            closedReasons[server.id] = .secretMissing
+            return .failed(.other(SSHServiceError.secretMissing.message))
+        }
+        do {
+            try writeKnownHosts(server)
+        } catch {
+            closedReasons[server.id] = .invalidRecord
+            return .failed(.other("Sunucu anahtarı yazılamadı."))
+        }
+
+        var agent: Agent?
+        if let key = secret.privateKey {
+            guard let started = await startAgent() else { return .failed(.other("Geçici ssh-agent açılamadı.")) }
+            agent = started
+            let added = await addKey(key, passphrase: secret.passphrase, to: started)
+            if case .failed(let failure) = added.state {
+                await stopAgent(started)
+                if added.block { blocks[server.id] = .wrongCredentials(fingerprint) }
+                if added.askpassFailed { closedReasons[server.id] = .askpassUnavailable }
+                return .failed(failure)
+            }
+        }
+        let outcome = await runMaster(server, password: secret.password, agentSocket: agent?.socket, generation: generation)
+        if let agent { await stopAgent(agent) }
+        switch outcome.state {
+        case .failed(.wrongCredentials) where outcome.block:
+            blocks[server.id] = .wrongCredentials(fingerprint)
+        case .failed(.hostKeyChanged):
+            blocks[server.id] = .hostKeyChanged(server)
+        default:
+            break
+        }
+        return outcome.state
+    }
+
+    private struct Outcome {
+        var state: SSHSessionState
+        /// Sır gerçekten verildi ve reddedildi: aynı sırla yeniden denenmez.
+        var block = false
+        /// askpass karşı ucu doğrulanamadı (gg-ssh özeti uyuşmadı ya da okunamadı).
+        var askpassFailed = false
+    }
+
+    private var childEnvironment: [String: String] {
+        ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C", "LC_ALL": "C"]
+    }
+
+    private func askpassEnvironment(nonce: String) -> [String: String] {
+        childEnvironment.merging([
+            "SSH_ASKPASS": configuration.ggSSHPath,
+            "SSH_ASKPASS_REQUIRE": "force",
+            "GG_ASKPASS_NONCE": nonce,
+            "GG_SSH_DIR": layout.base.path,
+        ]) { _, new in new }
+    }
+
+    private func track(_ process: ChildProcess, kind: String, path: String?) {
+        children[process.identity.pid] = process
+        registry.add(.init(identity: process.identity, kind: kind, path: path))
+    }
+
+    private func untrack(_ process: ChildProcess) {
+        children[process.identity.pid] = nil
+        registry.remove(pid: process.identity.pid)
+    }
+
+    private func runMaster(_ server: SSHServer, password: Secret?, agentSocket: String?, generation: Int) async -> Outcome {
+        let controlPath = layout.controlPath(for: server.id)
+        let arguments: [String]
+        do {
+            arguments = try builder.masterArguments(for: server, usePassword: password != nil, agentSocket: agentSocket)
+        } catch {
+            closedReasons[server.id] = .invalidRecord
+            return Outcome(state: .failed(.other("Sunucu kaydı geçersiz.")))
+        }
+        unlink(controlPath)  // eski soket varsa ssh çoğullamayı kapatıp düz bağlantıya döner
+        let nonce = AskpassNonce.make()
+        let process: ChildProcess
+        do {
+            process = try ChildProcess.spawn(path: configuration.sshPath, arguments: arguments, environment: askpassEnvironment(nonce: nonce)).process
+        } catch {
+            return Outcome(state: .failed(.other("ssh başlatılamadı.")))
+        }
+        masterSpawnCount += 1
+        track(process, kind: "ana", path: controlPath)
+        attempts[nonce] = AskpassAttempt(process: process.identity, kind: .password, secret: password)
+
+        let deadline = Date().addingTimeInterval(configuration.openTimeout)
+        var ready = false
+        while running, !process.hasExited, Date() < deadline {
+            if let info = PrivateFiles.lstatInfo(controlPath), (info.st_mode & S_IFMT) == S_IFSOCK {
+                ready = true
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        let attempt = attempts.removeValue(forKey: nonce)
+
+        if ready, !process.hasExited {
+            guard stillWanted(server) else {
+                await process.terminate()
+                untrack(process)
+                unlink(controlPath)
+                return Outcome(state: .closed)
+            }
+            masters[server.id] = Master(process: process, server: server, controlPath: controlPath, generation: generation)
+            Task { [weak self] in
+                await process.waitForExit()
+                await self?.masterExited(server.id, process: process, generation: generation)
+            }
+            return Outcome(state: .open)
+        }
+
+        let timedOut = !process.hasExited
+        if timedOut { await process.terminate(grace: 1) }
+        let output = await process.output()
+        untrack(process)
+        unlink(controlPath)
+        if timedOut {
+            closedReasons[server.id] = .timeout
+            return Outcome(state: .failed(.unreachable))
+        }
+        let classified = Self.classify(output: output, delivered: attempt?.delivered ?? false,
+                                       verificationFailed: attempt?.verificationFailed ?? false)
+        if classified.askpassFailed { closedReasons[server.id] = .askpassUnavailable }
+        return Outcome(state: .failed(classified.failure), block: classified.block)
+    }
+
+    /// ssh'ın hata çıktısından neden. Ham metin kullanıcıya gösterilmez.
+    static func classify(output: String, delivered: Bool, verificationFailed: Bool) -> (failure: SSHSessionFailure, block: Bool, askpassFailed: Bool) {
+        let text = output.lowercased()
+        let hostKey = ["host key verification failed", "remote host identification has changed", "no matching host key"]
+        if hostKey.contains(where: text.contains) { return (.hostKeyChanged, false, false) }
+        let auth = ["permission denied", "too many authentication failures", "no more authentication methods"]
+        if auth.contains(where: text.contains) {
+            if verificationFailed, !delivered {
+                return (.other("Şifre ssh'a aktarılamadı: gg-ssh imzası doğrulanamadı."), false, true)
+            }
+            return (.wrongCredentials, delivered, false)
+        }
+        let network = ["connection refused", "timed out", "no route to host", "could not resolve", "network is unreachable", "host is down"]
+        if network.contains(where: text.contains) { return (.unreachable, false, false) }
+        let closed = ["connection closed", "connection reset", "kex_exchange_identification"]
+        if closed.contains(where: text.contains) { return (.serverRefused, false, false) }
+        return (.other("Ana bağlantı açılamadı."), false, false)
+    }
+
+    private func masterExited(_ id: UUID, process: ChildProcess, generation: Int) {
+        untrack(process)
+        guard let master = masters[id], master.generation == generation else { return }
+        masters[id] = nil
+        unlink(master.controlPath)
+        setState(id, .closed)
+    }
+
+    private func closeMaster(_ id: UUID) async {
+        guard let master = masters.removeValue(forKey: id) else { return }
+        await master.process.terminate()
+        untrack(master.process)
+        unlink(master.controlPath)
+        setState(id, .closed)
+    }
+
+    // MARK: Geçici ssh-agent
+
+    struct Agent {
+        let process: ChildProcess
+        let directory: String
+        let socket: String
+    }
+
+    private func startAgent() async -> Agent? {
+        let token = PrivateFiles.randomToken(4)
+        let directory = layout.agentDirectory(token: token)
+        let socket = layout.agentSocket(token: token)
+        guard mkdir(directory, 0o700) == 0 else { return nil }
+        guard let process = try? ChildProcess.spawn(
+            path: configuration.sshAgentPath, arguments: ["-D", "-a", socket, "-t", "60"],
+            environment: childEnvironment, captureOutput: false
+        ).process else {
+            rmdir(directory)
+            return nil
+        }
+        track(process, kind: "ajan", path: directory)
+        let agent = Agent(process: process, directory: directory, socket: socket)
+        let deadline = Date().addingTimeInterval(3)
+        while !process.hasExited, Date() < deadline {
+            if let info = PrivateFiles.lstatInfo(socket), (info.st_mode & S_IFMT) == S_IFSOCK { return agent }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        await stopAgent(agent)
+        return nil
+    }
+
+    private func stopAgent(_ agent: Agent) async {
+        await agent.process.terminate(grace: 1)
+        untrack(agent.process)
+        PrivateFiles.removeEntries(in: agent.directory)
+        rmdir(agent.directory)
+    }
+
+    /// Anahtarı `ssh-add -` ile stdin'den ajana verir. Parola istenirse askpass yalnız bu ssh-add'e bir kez yanıt verir.
+    private func addKey(_ key: Secret, passphrase: Secret?, to agent: Agent) async -> Outcome {
+        let nonce = AskpassNonce.make()
+        var environment = askpassEnvironment(nonce: nonce)
+        environment["SSH_AUTH_SOCK"] = agent.socket
+        let spawned: (process: ChildProcess, inputFD: Int32?)
+        do {
+            spawned = try ChildProcess.spawn(
+                path: configuration.sshAddPath, arguments: ["-q", "-t", "60", "-"], environment: environment, input: .pipe
+            )
+        } catch {
+            return Outcome(state: .failed(.other("ssh-add başlatılamadı.")))
+        }
+        let process = spawned.process
+        keyAddCount += 1
+        children[process.identity.pid] = process
+        attempts[nonce] = AskpassAttempt(process: process.identity, kind: .passphrase, secret: passphrase)
+        if let fd = spawned.inputFD {
+            Thread.detachNewThread { _ = key.withUnsafeBytes { PipeWriter.write($0, to: fd) } }
+        }
+        let finished = await process.waitForExit(timeout: 15)
+        if !finished { await process.terminate(grace: 1) }
+        children[process.identity.pid] = nil
+        let attempt = attempts.removeValue(forKey: nonce)
+        if finished, process.exitCode == 0 { return Outcome(state: .open) }
+        if attempt?.verificationFailed == true, attempt?.delivered == false {
+            return Outcome(state: .failed(.other("Anahtar parolası aktarılamadı: gg-ssh imzası doğrulanamadı.")), askpassFailed: true)
+        }
+        return Outcome(state: .failed(.wrongCredentials), block: true)
+    }
+
+    // MARK: Askpass
+
+    /// gg-ssh askpass isteği. Sırrı yalnız şu durumda verir: numara açık bir denemeye ait, karşı ucun ebeveyni o
+    /// deneme için başlatılan süreç (pid + başlangıç zamanı), karşı uç beklenen özetle imzalı gg-ssh, istem türü
+    /// beklenen ve hak kalmış. Her ret hakkı bitirir.
+    func answerAskpass(peer: PeerCredentials, nonce: String, prompt: String) -> Secret? {
+        askpassRefusals += 1
+        // Yanlış ebeveynden gelen istek hakkı yakmaz: numarayı ortamdan okuyan bir süreç denemeyi bozamasın.
+        guard running, let attempt = attempts[nonce] else { return nil }
+        guard let parent = ProcessInfoReader.parent(of: peer.pid), parent.sameStart(as: attempt.process) else { return nil }
+        guard AskpassVerifier.peerCodeMatches(peer, identity: configuration.codeIdentity) else {
+            attempt.verificationFailed = true
+            attempt.remaining = 0
+            return nil
+        }
+        guard attempt.remaining > 0, AskpassVerifier.classify(prompt) == attempt.kind, let secret = attempt.secret else {
+            attempt.remaining = 0
+            return nil
+        }
+        attempt.remaining -= 1
+        attempt.delivered = true
+        askpassRefusals -= 1
+        askpassAnswers += 1
+        return secret
+    }
+
+    /// Kasadaki sırların anahtarlı özeti (anahtar bellekte, süreç başına rastgele). Yalnız "sır değişti mi" için.
+    private func credentialFingerprint(_ secret: SSHLoginSecret) -> Data {
+        var hmac = HMAC<SHA256>(key: fingerprintKey)
+        for (tag, value) in [(UInt8(1), secret.password), (2, secret.privateKey), (3, secret.passphrase)] {
+            let count = UInt32(value?.byteCount ?? 0)
+            let header: [UInt8] = [tag, value == nil ? 0 : 1, UInt8(count >> 24), UInt8((count >> 16) & 0xff), UInt8((count >> 8) & 0xff), UInt8(count & 0xff)]
+            hmac.update(data: header)
+            value?.withUnsafeBytes { hmac.update(data: $0) }
+        }
+        return Data(hmac.finalize())
+    }
+
+    // MARK: Durum ve temizlik
+
+    private func setState(_ id: UUID, _ state: SSHSessionState) {
+        guard states[id] != state else { return }
+        states[id] = state
+        emit()
+    }
+
+    private func emit() {
+        for continuation in observers.values { continuation.yield(states) }
+    }
+
+    private func removeObserver(_ id: UUID) {
+        observers[id] = nil
+    }
+
+    /// Ayar dosyaları, ana bağlantı soketleri, onaylı anahtar dosyaları ve ajan klasörleri (yalnız kendi adlarımız).
+    private func cleanStaleFiles() {
+        PrivateFiles.removeEntries(in: layout.runDirectory)
+        PrivateFiles.removeEntries(in: layout.masterDirectory)
+        PrivateFiles.removeEntries(in: layout.knownHostsDirectory)
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: layout.base.path) else { return }
+        for name in names where name.hasPrefix("a-") && name.count == 10 {
+            let directory = layout.base.path + "/" + name
+            guard let info = PrivateFiles.lstatInfo(directory), (info.st_mode & S_IFMT) == S_IFDIR, info.st_uid == getuid() else { continue }
+            PrivateFiles.removeEntries(in: directory)
+            rmdir(directory)
+        }
+    }
+
+    // MARK: Testler için
+
+    func masterIdentity(for id: UUID) -> SSHProcessIdentity? { masters[id]?.process.identity }
+    func currentState(for id: UUID) -> SSHSessionState { states[id] ?? .closed }
+    func liveChildIdentities() -> [SSHProcessIdentity] { children.values.map(\.identity) }
+}

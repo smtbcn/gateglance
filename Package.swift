@@ -6,7 +6,8 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [
         .executable(name: "GateGlance", targets: ["GateGlance"]),
-        .executable(name: "gateglance-helper", targets: ["gateglance-helper"])
+        .executable(name: "gateglance-helper", targets: ["gateglance-helper"]),
+        .executable(name: "gg-ssh", targets: ["gg-ssh"])
     ],
     targets: [
         // Saf mantık: AppKit/SwiftUI içermez.
@@ -27,6 +28,17 @@ let package = Package(
             dependencies: ["GateGlanceHelperCore"],
             path: "Sources/gateglance-helper"
         ),
+        // SSH oturum katmanı (uygulama tarafı): ana bağlantılar, gg-ssh soketi, ssh ayarı üretici ve bağlayıcı.
+        .target(
+            name: "GateGlanceSSH",
+            dependencies: ["GateGlanceCore"],
+            path: "Sources/GateGlanceSSH"
+        ),
+        // ssh ile uygulama arasındaki küçük aracı. Yalnız Darwin kullanır: her `ssh` çağrısında çalışır, hızlı açılmalı.
+        .executableTarget(
+            name: "gg-ssh",
+            path: "Sources/gg-ssh"
+        ),
         .executableTarget(
             name: "GateGlance",
             dependencies: ["GateGlanceCore"],
@@ -36,6 +48,12 @@ let package = Package(
             name: "GateGlanceCoreTests",
             dependencies: ["GateGlanceCore"],
             path: "Tests/GateGlanceCoreTests"
+        ),
+        // gg-ssh bağımlılığı, testlerin gerçek ikiliyi (`.build/.../gg-ssh`) kullanabilmesi için derletir.
+        .testTarget(
+            name: "GateGlanceSSHTests",
+            dependencies: ["GateGlanceSSH", "GateGlanceCore", "gg-ssh"],
+            path: "Tests/GateGlanceSSHTests"
         ),
         .testTarget(
             name: "GateGlanceHelperCoreTests",
