@@ -6,7 +6,13 @@ private struct ReplyBox: @unchecked Sendable {
     let reply: (Data) -> Void
 }
 
-/// Bir XPC bağlantısına hizmet veren nesne. Yanıtlar `Reply<...>` zarfıdır; hiçbirinde şifre alanı yoktur.
+/// `loginSecret` yanıt bloğu da Sendable değildir.
+private struct SecretReplyBox: @unchecked Sendable {
+    let reply: (Data, NSData?, NSData?, NSData?) -> Void
+}
+
+/// Bir XPC bağlantısına hizmet veren nesne. Yanıtlar `Reply<...>` zarfıdır ve hiçbirinde sır alanı yoktur.
+/// Tek istisna `loginSecret`: sırları zarfın dışında, ham bayt olarak verir (VPN şifresini veren çağrı yoktur).
 final class HelperXPCServer: NSObject, HelperXPC {
     private let service: HelperService
     private var statusTask: Task<Void, Never>?
@@ -113,6 +119,87 @@ final class HelperXPCServer: NSObject, HelperXPC {
                 await service.refresh()
                 return await service.currentStatus()
             })
+        }
+    }
+
+    // MARK: SSH sunucuları
+
+    func listServers(reply: @escaping (Data) -> Void) {
+        let box = ReplyBox(reply: reply)
+        Task { [service] in
+            box.reply(await Reply<[SSHServerEntry]>.encodedSSH { try await service.servers() })
+        }
+    }
+
+    func saveServer(
+        _ server: Data, changes: Data, password: NSData?, privateKey: NSData?, passphrase: NSData?,
+        authorization: Data?, reply: @escaping (Data) -> Void
+    ) {
+        let box = ReplyBox(reply: reply)
+        // XPC'den gelen düz baytlar hemen `Secret` tamponlarına kopyalanır.
+        let passwordSecret = password.map(Secret.init(nsData:))
+        let privateKeySecret = privateKey.map(Secret.init(nsData:))
+        let passphraseSecret = passphrase.map(Secret.init(nsData:))
+        Task { [service] in
+            box.reply(await Reply<Empty>.encodedSSH {
+                guard let decoded = try? JSONDecoder().decode(SSHServer.self, from: server) else {
+                    throw SSHServiceError.invalid([.alias: "Sunucu bilgileri geçersiz."])
+                }
+                guard let wire = try? JSONDecoder().decode(WireCredentialChanges.self, from: changes) else {
+                    throw SSHServiceError.invalid([.password: "Sır değişikliği geçersiz."])
+                }
+                let credentials = try wire.changes(password: passwordSecret, privateKey: privateKeySecret, passphrase: passphraseSecret)
+                try await service.saveServer(decoded, credentials: credentials, authorization: authorization)
+                return Empty()
+            })
+        }
+    }
+
+    func deleteServer(_ id: String, reply: @escaping (Data) -> Void) {
+        let box = ReplyBox(reply: reply)
+        Task { [service] in
+            box.reply(await Reply<Empty>.encodedSSH {
+                guard let uuid = UUID(uuidString: id) else { throw SSHServiceError.notFound }
+                try await service.deleteServer(id: uuid)
+                return Empty()
+            })
+        }
+    }
+
+    func setServerMode(_ id: String, mode: String, authorization: Data?, reply: @escaping (Data) -> Void) {
+        let box = ReplyBox(reply: reply)
+        Task { [service] in
+            box.reply(await Reply<Empty>.encodedSSH {
+                guard let uuid = UUID(uuidString: id) else { throw SSHServiceError.notFound }
+                guard let parsed = SSHMode(rawValue: mode) else { throw SSHServiceError.invalid([:]) }
+                try await service.setMode(id: uuid, mode: parsed, authorization: authorization)
+                return Empty()
+            })
+        }
+    }
+
+    func setServerAccess(_ id: String, enabled: Bool, authorization: Data?, reply: @escaping (Data) -> Void) {
+        let box = ReplyBox(reply: reply)
+        Task { [service] in
+            box.reply(await Reply<Empty>.encodedSSH {
+                guard let uuid = UUID(uuidString: id) else { throw SSHServiceError.notFound }
+                try await service.setAccess(id: uuid, enabled: enabled, authorization: authorization)
+                return Empty()
+            })
+        }
+    }
+
+    /// Sırlar `Secret.wipingCopy()` ile verilir: XPC iletiyi kodladıktan sonra tamponlar sıfırlanır.
+    func loginSecret(_ id: String, reply: @escaping (Data, NSData?, NSData?, NSData?) -> Void) {
+        let box = SecretReplyBox(reply: reply)
+        Task { [service] in
+            var secret: SSHLoginSecret?
+            let envelope = await Reply<Empty>.encodedSSH {
+                guard let uuid = UUID(uuidString: id) else { throw SSHServiceError.notFound }
+                secret = try await service.loginSecret(id: uuid)
+                return Empty()
+            }
+            box.reply(envelope, secret?.password?.wipingCopy(), secret?.privateKey?.wipingCopy(), secret?.passphrase?.wipingCopy())
         }
     }
 }

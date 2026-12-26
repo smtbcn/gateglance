@@ -30,12 +30,13 @@ public struct VaultProfileSource: ProfileSource {
 }
 
 /// Yardımcının iş katmanı: kasa + tünel denetleyicisi + sistem onayı. XPC bunun üzerinden çalışır.
+/// SSH sunucu kayıtları `HelperService+SSH.swift` içindedir.
 public actor HelperService: VPNService {
     public nonisolated let isSimulated = false
 
-    private let vault: VaultStore
+    let vault: VaultStore
     private let tunnel: TunnelController
-    private let gate: AuthorizationGate
+    let gate: AuthorizationGate
 
     public init(vault: VaultStore, tunnel: TunnelController, gate: AuthorizationGate) {
         self.vault = vault

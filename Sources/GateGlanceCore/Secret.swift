@@ -59,6 +59,24 @@ public final class Secret: CustomStringConvertible, CustomDebugStringConvertible
         String(decoding: UnsafeBufferPointer(start: storage, count: byteCount), as: UTF8.self)
     }
 
+    /// XPC'ye verilecek kopya. Tampon, son başvuru bırakılınca `memset_s` ile sıfırlanıp serbest bırakılır.
+    /// `Data` değil `NSData`: küçük `Data` değerleri baytları kendi içine kopyalar ve o kopya sıfırlanamaz.
+    public func wipingCopy() -> NSData {
+        let size = max(byteCount, 1)
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 1)
+        buffer.initializeMemory(as: UInt8.self, repeating: 0, count: size)
+        buffer.copyMemory(from: storage, byteCount: byteCount)
+        return NSData(bytesNoCopy: buffer, length: byteCount) { pointer, _ in
+            memset_s(pointer, size, 0, size)
+            pointer.deallocate()
+        }
+    }
+
+    /// XPC'den gelen baytları kendi tamponuna kopyalar.
+    public convenience init(nsData: NSData) {
+        self.init(bytes: UnsafeRawBufferPointer(start: nsData.bytes, count: nsData.length))
+    }
+
     func contains(byte: UInt8) -> Bool {
         UnsafeBufferPointer(start: storage, count: byteCount).contains(byte)
     }

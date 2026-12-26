@@ -58,7 +58,9 @@ private final class OnceContinuation: @unchecked Sendable {
     }
 }
 
-/// Yardımcıyla XPC üzerinden konuşan hizmet. Şifre yalnız `save` ile gider; hiçbir yanıtta şifre yoktur.
+/// Yardımcıyla XPC üzerinden konuşan hizmet. VPN şifresi yalnız `save` ile gider ve hiçbir yanıtta dönmez.
+/// Aynı bağlantı `SSHServerService` çağrılarını da taşır (`XPCSSHServerService.swift`); yanıtında sır olan tek
+/// çağrı `loginSecret`tir.
 public final class XPCVPNService: VPNService, @unchecked Sendable {
     public let isSimulated = false
 
@@ -67,7 +69,7 @@ public final class XPCVPNService: VPNService, @unchecked Sendable {
     private var closed = false
     private let makeConnection: @Sendable () -> NSXPCConnection?
     private let hub = StatusHub()
-    private let authorizationProvider: @Sendable () async -> Data?
+    let authorizationProvider: @Sendable () async -> Data?
 
     /// `makeConnection` her çağrıda yeni oluşturulmuş bir bağlantı vermelidir; arayüzler burada kurulur ve bağlantı
     /// sürdürülür. Yeniden bağlanmada eski bağlantı kapatılır, fabrikadan yenisi alınır.
@@ -133,7 +135,8 @@ public final class XPCVPNService: VPNService, @unchecked Sendable {
         return old
     }
 
-    private var currentConnection: NSXPCConnection? {
+    /// O anki bağlantı; `reconnect` sonrası yenisi. SSH çağrıları da bunu kullanır.
+    var currentConnection: NSXPCConnection? {
         lock.lock()
         defer { lock.unlock() }
         return connection

@@ -16,11 +16,24 @@ public enum VaultError: Error, Equatable, Sendable {
     case io
 }
 
-/// Kasanın şifresiz içeriği. Şifreler burada yalnız mühürlü (AES-GCM) biçimde durur.
+/// Kasanın şifresiz içeriği. Sırlar burada yalnız mühürlü (AES-GCM) biçimde durur.
+///
+/// Sürüm 2 sunucuları ekledi. Sürüm 1 dosyası (sunucusuz) olduğu gibi okunur ve sonraki yazmada 2 olarak yazılır.
+/// Sürüm 1 yardımcısı 2'yi `newerVersion` ile reddeder ve üzerine yazmaz.
 struct VaultContents: Codable, Equatable {
-    static let currentVersion = 1
+    static let currentVersion = 2
     var version = VaultContents.currentVersion
     var profiles: [StoredProfile] = []
+    var servers: [StoredServer] = []
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decode(Int.self, forKey: .version)
+        profiles = try container.decodeIfPresent([StoredProfile].self, forKey: .profiles) ?? []
+        servers = try container.decodeIfPresent([StoredServer].self, forKey: .servers) ?? []
+    }
 }
 
 struct StoredProfile: Codable, Equatable {
@@ -29,21 +42,55 @@ struct StoredProfile: Codable, Equatable {
     var sealedPassword: Data?
 }
 
-/// Anahtarla mühürleme/açma. Düz şifre yalnız `Secret` içinde yaşar.
+/// SSH sunucusunun kasadaki kaydı: sırsız alanlar ve her sırrın ayrı mührü.
+struct StoredServer: Codable, Equatable {
+    var server: SSHServer
+    var sealedPassword: Data?
+    var sealedPrivateKey: Data?
+    var sealedPassphrase: Data?
+
+    var presence: SSHSecretPresence {
+        SSHSecretPresence(password: sealedPassword != nil, privateKey: sealedPrivateKey != nil, passphrase: sealedPassphrase != nil)
+    }
+
+    var entry: SSHServerEntry {
+        SSHServerEntry(server: server, hasPassword: sealedPassword != nil, hasPrivateKey: sealedPrivateKey != nil, hasPassphrase: sealedPassphrase != nil)
+    }
+}
+
+/// Mührün bağlı olduğu alan. Ek veri (AAD) alan adını ve kayıt kimliğini içerir: bir mühür başka bir kayda ya da
+/// başka bir alana (VPN şifresi, SSH şifresi, özel anahtar, anahtar parolası) taşınırsa açılmaz.
+enum SealedField: String, CaseIterable {
+    /// Sürüm 1'den beri aynı metin: "GateGlance password <kimlik>". Değişirse kayıtlı VPN şifreleri açılmaz.
+    case vpnPassword = "password"
+    case sshPassword = "ssh-password"
+    case sshPrivateKey = "ssh-private-key"
+    case sshPassphrase = "ssh-passphrase"
+}
+
+/// Anahtarla mühürleme/açma. Düz sır yalnız `Secret` içinde yaşar.
 struct VaultCrypto {
     let key: SymmetricKey
 
     func seal(_ secret: Secret, for id: UUID) throws -> Data {
+        try seal(secret, field: .vpnPassword, id: id)
+    }
+
+    func open(_ blob: Data, for id: UUID) throws -> Secret {
+        try open(blob, field: .vpnPassword, id: id)
+    }
+
+    func seal(_ secret: Secret, field: SealedField, id: UUID) throws -> Data {
         let sealed = try secret.withUnsafeBytes {
-            try AES.GCM.seal($0, using: key, authenticating: Self.context(id))
+            try AES.GCM.seal($0, using: key, authenticating: Self.context(field, id))
         }
         guard let combined = sealed.combined else { throw VaultError.corrupt }
         return combined
     }
 
-    func open(_ blob: Data, for id: UUID) throws -> Secret {
+    func open(_ blob: Data, field: SealedField, id: UUID) throws -> Secret {
         do {
-            var plain = try AES.GCM.open(try AES.GCM.SealedBox(combined: blob), using: key, authenticating: Self.context(id))
+            var plain = try AES.GCM.open(try AES.GCM.SealedBox(combined: blob), using: key, authenticating: Self.context(field, id))
             defer { FileSecurity.zero(&plain) }
             return Secret(data: plain)
         } catch {
@@ -51,7 +98,7 @@ struct VaultCrypto {
         }
     }
 
-    private static func context(_ id: UUID) -> Data { Data("GateGlance password \(id.uuidString)".utf8) }
+    static func context(_ field: SealedField, _ id: UUID) -> Data { Data("GateGlance \(field.rawValue) \(id.uuidString)".utf8) }
 }
 
 /// Şifreli, sürümlü kasa. AES-256-GCM; dosya atomik yazılır (geçici dosya + fsync + rename), 0600.
@@ -137,6 +184,8 @@ public final class VaultStore: @unchecked Sendable {
         // Kasa yokken anahtar yoksa ilk kayıtta üretilir; kasa varken anahtar eksikse zaten yukarıda hata verdi.
         let resolved = try crypto ?? VaultCrypto(key: loadKey(createIfMissing: !vaultExisted))
         let result = try body(&contents, resolved)
+        // Eski sürüm dosya bu yazmada güncel sürüme yükselir.
+        contents.version = VaultContents.currentVersion
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -158,6 +207,10 @@ public final class VaultStore: @unchecked Sendable {
 
     func storedProfiles() throws -> [StoredProfile] {
         try read().0.profiles
+    }
+
+    func storedServers() throws -> [StoredServer] {
+        try read().0.servers
     }
 
     func openPassword(for id: UUID) throws -> Secret? {

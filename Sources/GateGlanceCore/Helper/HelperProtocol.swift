@@ -9,9 +9,13 @@ public enum HelperServiceNames {
     public static let sensitiveRight = "com.smtbcn.gateglance.hassas"
 }
 
-/// Uygulamanın yardımcıya çağırdığı XPC arayüzü (liste, kaydet, sil, aç, kapat, zorlaKapat, durum, durumuYenile, bilgi).
-/// Yanıtlar JSON `Reply<...>` taşır. Şifre yalnız `saveProfile` ile içeri girer; hiçbir yanıt şifre taşımaz
-/// (yanıt tiplerinde şifre alanı yoktur).
+/// Uygulamanın yardımcıya çağırdığı XPC arayüzü: VPN (liste, kaydet, sil, aç, kapat, zorlaKapat, durum, durumuYenile,
+/// bilgi) ve SSH sunucuları (liste, kaydet, sil, kip, erişim, giriş sırrı). Yanıtlar JSON `Reply<...>` taşır.
+///
+/// - VPN şifresi yalnız `saveProfile` ile içeri girer ve hiçbir yanıtta dönmez.
+/// - SSH sırları yalnız `saveServer` ile, ham bayt olarak içeri girer; JSON'a konmaz.
+/// - Yanıtında sır taşıyan tek çağrı `loginSecret`: yalnız Şifresiz, erişimi açık ve sunucu anahtarı onaylı sunucu
+///   için, ham bayt olarak. Başka hiçbir yanıt tipinde sır alanı yoktur.
 @objc public protocol HelperXPC {
     func listProfiles(reply: @escaping (Data) -> Void)
     /// `profile`: JSON `VPNProfile`. `password`: ham bayt, boşsa kayıtlı şifre korunur.
@@ -25,6 +29,25 @@ public enum HelperServiceNames {
     func refreshStatus(reply: @escaping (Data) -> Void)
     /// JSON `HelperInfo`: kasa anahtarı türü gibi gizli olmayan bilgiler.
     func helperInfo(reply: @escaping (Data) -> Void)
+
+    // MARK: SSH sunucuları
+
+    /// JSON `Reply<[SSHServerEntry]>`: sunucular ve hangi sırların kayıtlı olduğu (değerleri değil).
+    func listServers(reply: @escaping (Data) -> Void)
+    /// `server`: JSON `SSHServer`. `changes`: JSON `WireCredentialChanges`. Sırlar ham bayt; yalnız `set` olanlar dolu.
+    /// `authorization`: Authorization Services dış biçimi (32 bayt); onay gereken değişiklikte.
+    func saveServer(
+        _ server: Data, changes: Data, password: NSData?, privateKey: NSData?, passphrase: NSData?,
+        authorization: Data?, reply: @escaping (Data) -> Void
+    )
+    func deleteServer(_ id: String, reply: @escaping (Data) -> Void)
+    /// `mode`: `SSHMode` ham değeri. Şifresiz yapmak onay ister.
+    func setServerMode(_ id: String, mode: String, authorization: Data?, reply: @escaping (Data) -> Void)
+    /// Açmak onay ister, kapatmak istemez.
+    func setServerAccess(_ id: String, enabled: Bool, authorization: Data?, reply: @escaping (Data) -> Void)
+    /// İlk değer JSON `Reply<Empty>` (hata ya da tamam); sonrakiler ham sırlar (şifre, özel anahtar, anahtar parolası).
+    /// Hata yanıtında sır baytları hep boştur.
+    func loginSecret(_ id: String, reply: @escaping (Data, NSData?, NSData?, NSData?) -> Void)
 }
 
 /// Yardımcının uygulamaya durum bildirdiği geri çağrı arayüzü.
