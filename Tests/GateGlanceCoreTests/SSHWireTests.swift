@@ -24,10 +24,16 @@ final class SSHWireTests: XCTestCase {
         }
     }
 
+    func testSetupIncompleteSaysTheSameAsTheVPNSide() {
+        XCTAssertEqual(SSHServiceError.setupIncomplete.message, "Kurulum eksik: sistem onayı tanımlı değil. Yardımcıyı yeniden kurun.")
+        XCTAssertEqual(SSHServiceError.setupIncomplete.message, VPNServiceError.setupIncomplete.message)
+        XCTAssertEqual(SSHPresentation.failureText(SSHServiceError.setupIncomplete, action: .setMode), SSHServiceError.setupIncomplete.message)
+    }
+
     func testServiceErrorsSurviveTheWire() throws {
         let errors: [SSHServiceError] = [
             .invalid([.alias: "a", .hostKeys: "b"]), .notFound, .aliasInUse, .secretMissing, .accessDenied,
-            .authorizationRequired, .vaultUnavailable, .helperUnavailable,
+            .authorizationRequired, .setupIncomplete, .vaultUnavailable, .helperUnavailable,
         ]
         for error in errors {
             let data = try JSONEncoder().encode(Reply<Empty>(error: WireError(ssh: error)))

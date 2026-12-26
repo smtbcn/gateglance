@@ -1,7 +1,8 @@
 import Foundation
 import GateGlanceCore
 
-// Deneme kipi ve anlık görüntüler için yerel taklitler. Hiçbir süreç başlatmaz, ağa ve dosyaya dokunmaz, `~/.ssh` okumaz.
+// Deneme kipi ve anlık görüntüler için oturum katmanı ve sürüm tanıtma taklitleri. Hiçbir süreç başlatmaz, ağa ve
+// dosyaya dokunmaz, `~/.ssh` okumaz. Sunucu kayıtlarının taklidi `FakeSSHServerService`tir (Core).
 // Gerçek hizmetler `AppDelegate.makeSSHServices` içinde takılır.
 
 /// Örnek veri: `sunucu1` (Şifresiz, bağlı) ve `sunucu2` (Şifreli). Adresler örnek alan adlarıdır.
@@ -28,64 +29,6 @@ enum PreviewSSHSamples {
             ),
         ]
     }
-}
-
-/// Bellekte çalışan sunucu kayıtları. Doğrulama kaba bir taklittir; gerçek kurallar yardımcıdadır.
-actor PreviewSSHServerService: SSHServerService {
-    nonisolated let isSimulated = true
-
-    private var stored: [SSHServerEntry]
-
-    init(seed: [SSHServerEntry] = []) {
-        stored = seed
-    }
-
-    func servers() async throws -> [SSHServerEntry] { stored }
-
-    func saveServer(_ server: SSHServer, credentials: SSHCredentialChanges) async throws {
-        var errors: [SSHField: String] = [:]
-        if server.alias.isEmpty { errors[.alias] = "Kısa ad boş olamaz." }
-        if server.host.isEmpty { errors[.host] = "Adres boş olamaz." }
-        if server.username.isEmpty { errors[.username] = "Kullanıcı adı boş olamaz." }
-        guard errors.isEmpty else { throw SSHServiceError.invalid(errors) }
-        if stored.contains(where: { $0.server.alias == server.alias && $0.id != server.id }) { throw SSHServiceError.aliasInUse }
-
-        let index = stored.firstIndex { $0.id == server.id }
-        var entry = index.map { stored[$0] } ?? SSHServerEntry(server: server, hasPassword: false, hasPrivateKey: false, hasPassphrase: false)
-        entry.server = server
-        entry.hasPassword = Self.apply(credentials.password, to: entry.hasPassword)
-        entry.hasPrivateKey = Self.apply(credentials.privateKey, to: entry.hasPrivateKey)
-        entry.hasPassphrase = Self.apply(credentials.passphrase, to: entry.hasPassphrase)
-        if server.mode == .passwordless, !entry.canLogIn { throw SSHServiceError.secretMissing }
-        if let index { stored[index] = entry } else { stored.append(entry) }
-    }
-
-    private static func apply(_ change: SecretChange, to current: Bool) -> Bool {
-        switch change {
-        case .keep: return current
-        case .set: return true
-        case .remove: return false
-        }
-    }
-
-    func deleteServer(id: UUID) async throws {
-        guard stored.contains(where: { $0.id == id }) else { throw SSHServiceError.notFound }
-        stored.removeAll { $0.id == id }
-    }
-
-    func setMode(id: UUID, mode: SSHMode) async throws {
-        guard let index = stored.firstIndex(where: { $0.id == id }) else { throw SSHServiceError.notFound }
-        if mode == .passwordless, !stored[index].canLogIn { throw SSHServiceError.secretMissing }
-        stored[index].server.mode = mode
-    }
-
-    func setAccess(id: UUID, enabled: Bool) async throws {
-        guard let index = stored.firstIndex(where: { $0.id == id }) else { throw SSHServiceError.notFound }
-        stored[index].server.accessEnabled = enabled
-    }
-
-    /// Sır vermez: gerçek hizmet dışında kimse sırrı görmez.
-    func loginSecret(id: UUID) async throws -> SSHLoginSecret { throw SSHServiceError.accessDenied }
 }
 
 /// Bağlantı kurmayan oturum katmanı: Şifresiz ve erişimi açık sunucuları "bağlı" gösterir, bağlayıcıyı bellekte tutar.

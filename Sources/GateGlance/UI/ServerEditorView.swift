@@ -79,7 +79,7 @@ struct ServerEditorView: View {
                     ? "VPN profili yok."
                     : "İsteğe bağlı. Kapalıyken panelde “VPN kapalı” yazar."
             ) {
-                Picker("VPN", selection: $model.vpnProfileID) {
+                Picker("VPN", selection: Binding(get: { model.selectedVPN }, set: { model.vpnProfileID = $0 })) {
                     Text("Yok").tag(UUID?.none)
                     ForEach(model.vpnProfiles) { profile in Text(profile.name).tag(UUID?.some(profile.id)) }
                 }

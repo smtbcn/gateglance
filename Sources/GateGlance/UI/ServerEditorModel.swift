@@ -66,10 +66,12 @@ final class SSHEditorModel: ObservableObject {
         isNew = entry == nil
         form = entry.map { SSHFormDraft(server: $0.server) } ?? SSHFormDraft()
         mode = entry?.server.mode ?? .prompt
-        let vpn = entry?.server.vpnProfileID
-        vpnProfileID = vpn.flatMap { id in vpnProfiles.contains { $0.id == id } ? id : nil }
+        vpnProfileID = SSHPresentation.resolvedVPN(entry?.server.vpnProfileID, available: vpnProfiles.map(\.id))
         authKind = entry.map { $0.hasPrivateKey && !$0.hasPassword ? .privateKey : .password } ?? .password
     }
+
+    /// Seçici ve kayıt için geçerli VPN seçimi: profil silinmişse "Yok".
+    var selectedVPN: UUID? { SSHPresentation.resolvedVPN(vpnProfileID, available: vpnProfiles.map(\.id)) }
 
     var title: String { isNew ? "Sunucu ekle" : "Sunucuyu düzenle" }
 
@@ -220,7 +222,7 @@ final class SSHEditorModel: ObservableObject {
             mode: mode,
             accessEnabled: original?.server.accessEnabled ?? true,
             hostKeys: hostKeys,
-            vpnProfileID: vpnProfileID
+            vpnProfileID: selectedVPN
         )
     }
 
@@ -251,7 +253,9 @@ final class SSHEditorModel: ObservableObject {
             authKind: authKind, portValid: port != nil
         )
         if let note = scanNote { found[.hostKeys] = found[.hostKeys] ?? note }
-        guard found.isEmpty, let server = draftServer() else {
+        let draft = draftServer()
+        if let draft { found.merge(localErrors(draft, credentials)) { first, _ in first } }
+        guard found.isEmpty, let server = draft else {
             errors = found
             return
         }
@@ -269,6 +273,22 @@ final class SSHEditorModel: ObservableObject {
                 restore(credentials)
                 show(error)
             }
+        }
+    }
+
+    /// Hizmetin kaydetmeden önce yaptığı denetimin (`SSHServerRules.check`) aynısı: aynı iletiler, alan yanında.
+    /// Kısa ad çakışması yerel listeye göre bakılır; hizmet yine de yazarken yeniden denetler.
+    private func localErrors(_ server: SSHServer, _ credentials: SSHCredentialChanges) -> [SSHField: String] {
+        let stored = original.map { (server: $0.server, secrets: SSHSecretPresence(password: $0.hasPassword, privateKey: $0.hasPrivateKey, passphrase: $0.hasPassphrase)) }
+        do {
+            try SSHServerRules.check(server, changes: credentials, stored: stored, others: ssh.entries.map(\.server))
+            return [:]
+        } catch SSHServiceError.invalid(let fields) {
+            return fields
+        } catch SSHServiceError.aliasInUse {
+            return [.alias: SSHServiceError.aliasInUse.message]
+        } catch {
+            return [:]
         }
     }
 

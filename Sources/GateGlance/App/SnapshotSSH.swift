@@ -22,7 +22,7 @@ extension SnapshotMode {
         rowNotices: [UUID: String] = [:], busy: Set<UUID> = [], connectorError: String? = nil,
         connectorPending: SSHModel.ConnectorAction? = nil, sessionError: String? = nil
     ) -> SSHModel {
-        let servers: SSHServerService = simulated ? PreviewSSHServerService() : RealSSHStub()
+        let servers: SSHServerService = simulated ? FakeSSHServerService(seed: []) : RealSSHStub()
         // Ayarlar penceresi açılınca durum hizmetten yeniden okunur; hizmet istenen durumu döndürmezse görüntü yanlış olur.
         // `connector == nil` (denetleniyor): hizmet yanıt vermez, durum nil kalır.
         let sessions = PreviewSSHSessionService(connector: connector ?? .notInstalled, statusDelay: connector == nil ? .seconds(3600) : nil)

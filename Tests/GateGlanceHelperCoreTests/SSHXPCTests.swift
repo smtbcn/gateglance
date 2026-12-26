@@ -164,6 +164,35 @@ final class SSHXPCTests: XCTestCase {
         XCTAssertEqual(missing, .secretMissing)
     }
 
+    /// Hak tanımı eksikse onay gerektiren her SSH çağrısı uçtan uca `setupIncomplete` döner (onay sorulmaz, kasa yazılmaz).
+    func testMissingRightDefinitionReachesTheApp() async throws {
+        let listener = listen()
+        let approving = client(listener, authorization: Data(count: 32))
+        let server = sampleServer(hostKeys: [testHostKey()])
+        try await approving.saveServer(server, credentials: SSHCredentialChanges(password: .set(Secret(serverPassword))))
+        fixture.gate.setSetupMissing(true)
+        let calls: [(String, () async throws -> Void)] = [
+            ("kip", { try await approving.setMode(id: server.id, mode: .passwordless) }),
+            ("erişim", {
+                var closed = server
+                closed.accessEnabled = false
+                try await approving.saveServer(closed, credentials: SSHCredentialChanges())
+                try await approving.setAccess(id: server.id, enabled: true)
+            }),
+            ("hedef", {
+                var moved = server
+                moved.host = "baska.example.com"
+                try await approving.saveServer(moved, credentials: SSHCredentialChanges())
+            }),
+        ]
+        for (name, call) in calls {
+            let error = await sshRefusal { try await call() }
+            XCTAssertEqual(error, .setupIncomplete, name)
+            XCTAssertEqual(error?.message, VPNServiceError.setupIncomplete.message, name)
+        }
+        XCTAssertEqual(fixture.gate.timesAsked, 0)
+    }
+
     /// SSH çağrıları VPN ile aynı bağlantıyı kullanır: `reconnect()` sonrası da çalışır.
     func testSSHCallsFollowReconnect() async throws {
         let listener = listen()

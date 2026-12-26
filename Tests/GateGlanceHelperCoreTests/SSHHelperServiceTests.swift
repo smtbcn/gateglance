@@ -260,7 +260,7 @@ final class SSHHelperServiceTests: XCTestCase {
         let before = fixture.vaultBytes
         gate.setSetupMissing(true)
         let error = await sshRefusal { try await self.service.setMode(id: self.id, mode: .passwordless, authorization: self.form) }
-        XCTAssertEqual(error, .authorizationRequired)
+        XCTAssertEqual(error, .setupIncomplete)
         XCTAssertEqual(fixture.vaultBytes, before)
     }
 

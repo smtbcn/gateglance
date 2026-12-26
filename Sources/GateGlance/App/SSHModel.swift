@@ -38,6 +38,9 @@ final class SSHModel: ObservableObject {
     /// dönen küme uyarılacak sunucuların kimlikleridir. Yoksa uyarı gösterilmez.
     var bypassCheck: (@Sendable ([SSHServerEntry]) async -> Set<UUID>)?
 
+    /// "Yeniden dene" için: yardımcıya yeniden bağlanıp listeyi yeniler (VPN ile aynı bağlantı). Takılı değilse yalnız liste okunur.
+    var retryConnection: (() -> Void)?
+
     private var streamTask: Task<Void, Never>?
     private var started = false
     private var reloadGeneration = 0
@@ -113,7 +116,11 @@ final class SSHModel: ObservableObject {
     }
 
     func retryLoad() {
-        Task { await reload() }
+        if let retryConnection {
+            retryConnection()
+        } else {
+            Task { await reload() }
+        }
     }
 
     // MARK: Türetilmiş

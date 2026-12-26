@@ -35,6 +35,9 @@ final class VPNModel: ObservableObject {
     var openEditor: (UUID?) -> Void = { _ in }
     var onConnected: () -> Void = {}
     var onDropped: (String) -> Void = { _ in }
+    /// Yardımcıyla bağlantı yeniden kurulup profiller okunduktan sonra çalışır (SSH sunucu listesi gibi aynı
+    /// bağlantıyı kullanan hizmetler kendini burada yeniler). Yeniden bağlanan her yol `retryHelper` üzerinden geçer.
+    var onHelperReconnected: () async -> Void = {}
 
     private var switchTarget: UUID?
     private var streamTask: Task<Void, Never>?
@@ -226,6 +229,7 @@ final class VPNModel: ObservableObject {
             if await service.reconnect() {
                 await reload()  // Başarılıysa "ulaşılamadı" uyarısını da kaldırır.
                 await loadHelperInfo()
+                await onHelperReconnected()
             } else {
                 notice = .service(.helperUnavailable)
             }
@@ -251,8 +255,9 @@ final class VPNModel: ObservableObject {
     }
 
     static func registrationFailureText(_ error: Error) -> String {
-        guard let error = error as? VPNServiceError else { return "Sürüm onaylanamadı." }
-        return "Sürüm onaylanamadı. " + error.message
+        let detail = (error as? HelperRegistrationError)?.message ?? (error as? VPNServiceError)?.message
+        guard let detail else { return "Sürüm onaylanamadı." }
+        return "Sürüm onaylanamadı. " + detail
     }
 
     func confirmSwitch() {

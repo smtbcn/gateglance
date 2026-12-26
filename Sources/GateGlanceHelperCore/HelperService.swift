@@ -76,7 +76,7 @@ public actor HelperService: VPNService {
         var clean = profile
         clean.trustedCerts = ProfileValidator.validate(profile).profile?.trustedCerts ?? profile.trustedCerts
 
-        var authorized = false
+        var approvedRecord: StoredProfile?
         let passwordGiven = newPassword != nil
         if ProfileChangePolicy.requiresApproval(existing: existing?.profile, new: clean, newPasswordGiven: passwordGiven) {
             // Kayıtlı ad gösterilir: yeni adı istemci belirler, yanıltıcı olabilir.
@@ -85,15 +85,19 @@ public actor HelperService: VPNService {
             guard try await gate.verify(authorization, right: HelperServiceNames.sensitiveRight, prompt: prompt) else {
                 throw VPNServiceError.authorizationRequired
             }
-            authorized = true
+            // Onay yalnız sorulduğu andaki kayıt için geçerlidir.
+            approvedRecord = existing
         }
 
         do {
             try vault.update { contents, crypto in
                 let index = contents.profiles.firstIndex { $0.profile.id == clean.id }
-                // Beklerken değişmiş olabilir: onay gerektiren değişiklik onaysız yazılmaz.
-                if ProfileChangePolicy.requiresApproval(existing: index.map { contents.profiles[$0].profile }, new: clean, newPasswordGiven: passwordGiven), !authorized {
-                    throw VPNServiceError.authorizationRequired
+                // Beklerken kayıt değişmiş olabilir: onay gerektiren değişiklik, onay sorulan kayıt için yazılır.
+                let current = index.map { contents.profiles[$0] }
+                // Beklerken silinen kayıt (şifresiz) yeniden doğmaz.
+                if existing != nil, current == nil { throw VPNServiceError.notFound }
+                if ProfileChangePolicy.requiresApproval(existing: current?.profile, new: clean, newPasswordGiven: passwordGiven) {
+                    guard let approvedRecord, approvedRecord == current else { throw VPNServiceError.authorizationRequired }
                 }
                 let sealed = try newPassword.map { try crypto.seal($0, for: clean.id) }
                 if let index {

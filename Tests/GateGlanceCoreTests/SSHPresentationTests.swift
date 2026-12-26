@@ -21,6 +21,27 @@ final class SSHPresentationTests: XCTestCase {
         SSHPresentation.rowStatus(entry: entry, session: session, vpn: vpn, bypassWarning: bypass)
     }
 
+    // MARK: Silinen VPN profili
+
+    func testDeletedVPNProfileCountsAsNone() {
+        let live = UUID(), gone = UUID()
+        XCTAssertEqual(SSHPresentation.resolvedVPN(live, available: [live]), live)
+        XCTAssertNil(SSHPresentation.resolvedVPN(gone, available: [live]))
+        XCTAssertNil(SSHPresentation.resolvedVPN(nil, available: [live]))
+        XCTAssertNil(SSHPresentation.resolvedVPN(live, available: []))
+
+        func need(_ required: UUID?, active: UUID?, on: Bool) -> SSHPresentation.VPNNeed {
+            SSHPresentation.vpnNeed(required: required, available: [live], active: active, activeIsOn: on)
+        }
+        XCTAssertEqual(need(nil, active: nil, on: false), .none)
+        XCTAssertEqual(need(live, active: live, on: true), .satisfied)
+        XCTAssertEqual(need(live, active: live, on: false), .missing)
+        XCTAssertEqual(need(live, active: nil, on: false), .missing)
+        // Silinmiş profil için "VPN kapalı" denmez.
+        XCTAssertEqual(need(gone, active: nil, on: false), .none)
+        XCTAssertEqual(need(gone, active: gone, on: true), .none)
+    }
+
     // MARK: Kip metinleri
 
     func testModeTexts() {

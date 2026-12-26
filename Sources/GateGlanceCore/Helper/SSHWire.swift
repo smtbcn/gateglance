@@ -63,6 +63,7 @@ extension WireError {
         case .secretMissing: self.init(code: "secretMissing", message: error.message)
         case .accessDenied: self.init(code: "accessDenied", message: error.message)
         case .authorizationRequired: self.init(code: "authorizationRequired", message: error.message)
+        case .setupIncomplete: self.init(code: "setupIncomplete", message: error.message)
         case .vaultUnavailable: self.init(code: "vaultUnavailable", message: error.message)
         case .helperUnavailable: self.init(code: "helperUnavailable", message: error.message)
         }
@@ -81,6 +82,7 @@ extension WireError {
         case "secretMissing": return .secretMissing
         case "accessDenied": return .accessDenied
         case "authorizationRequired": return .authorizationRequired
+        case "setupIncomplete": return .setupIncomplete
         case "vaultUnavailable": return .vaultUnavailable
         default: return .helperUnavailable
         }

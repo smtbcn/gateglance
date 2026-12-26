@@ -77,8 +77,10 @@ struct ServerRow: View {
     private var isBusy: Bool { ssh.busy.contains(entry.id) }
 
     private var vpnNeed: SSHPresentation.VPNNeed {
-        guard let required = server.vpnProfileID else { return .none }
-        return vpn.status.profileID == required && vpn.status.state.isOn ? .satisfied : .missing
+        SSHPresentation.vpnNeed(
+            required: server.vpnProfileID, available: vpn.entries.map(\.id),
+            active: vpn.status.profileID, activeIsOn: vpn.status.state.isOn
+        )
     }
 
     private var status: SSHPresentation.RowStatus {

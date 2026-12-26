@@ -42,6 +42,18 @@ public enum SSHPresentation {
         case missing
     }
 
+    /// Sunucunun seçili VPN profili silinmişse (kimlik `available` içinde yoksa) seçim yok sayılır: "Yok".
+    public static func resolvedVPN(_ id: UUID?, available: [UUID]) -> UUID? {
+        guard let id, available.contains(id) else { return nil }
+        return id
+    }
+
+    /// Var olmayan profil için "VPN kapalı" denmez; yalnız var olan ve açık olmayan profil eksik sayılır.
+    public static func vpnNeed(required: UUID?, available: [UUID], active: UUID?, activeIsOn: Bool) -> VPNNeed {
+        guard let required = resolvedVPN(required, available: available) else { return .none }
+        return active == required && activeIsOn ? .satisfied : .missing
+    }
+
     public struct RowStatus: Equatable, Sendable {
         public var text: String
         public var tone: Tone

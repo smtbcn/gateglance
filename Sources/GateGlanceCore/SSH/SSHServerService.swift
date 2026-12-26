@@ -10,6 +10,8 @@ public enum SSHServiceError: Error, Equatable, Sendable {
     /// Sunucu Şifreli kipte ya da erişimi kapalı: sır verilmez.
     case accessDenied
     case authorizationRequired
+    /// Hassas hakkın sistemdeki tanımı eksik ya da farklı: onay sorulmadı.
+    case setupIncomplete
     case vaultUnavailable
     case helperUnavailable
 
@@ -21,6 +23,7 @@ public enum SSHServiceError: Error, Equatable, Sendable {
         case .secretMissing: return "Şifresiz kip için şifre ya da özel anahtar kaydedin."
         case .accessDenied: return "Bu sunucuya erişim kapalı ya da sunucu Şifreli kipte."
         case .authorizationRequired: return "Bu işlem sistem onayı gerektiriyor ve onaylanamadı."
+        case .setupIncomplete: return VPNServiceError.setupIncomplete.message
         case .vaultUnavailable: return "Kasa açılamadı. Kasa dosyasının üzerine yazılmadı."
         case .helperUnavailable: return "Yardımcıya ulaşılamadı."
         }

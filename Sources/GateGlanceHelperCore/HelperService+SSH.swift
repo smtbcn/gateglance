@@ -100,8 +100,10 @@ extension HelperService: SSHServerService {
             let approved: Bool
             do {
                 approved = try await gate.verify(authorization, right: HelperServiceNames.sensitiveRight, prompt: prompt)
+            } catch VPNServiceError.setupIncomplete {
+                // Hak tanımı eksik: onay sorulmadı, kullanıcı yeniden kurulumla yönlendirilir.
+                throw SSHServiceError.setupIncomplete
             } catch {
-                // Hak tanımı eksik (`setupIncomplete`): `SSHServiceError` bunu ayrı taşımaz, onaysız sayılır.
                 throw SSHServiceError.authorizationRequired
             }
             guard approved else { throw SSHServiceError.authorizationRequired }

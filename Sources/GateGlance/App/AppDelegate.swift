@@ -34,18 +34,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 (VPNProfile(name: "Yedek VPN", host: "yedek.example.com", username: "deneme"), Secret("deneme")),
             ]
         }
-        model = VPNModel(
-            service: AppDelegate.makeService(isTestMode: isTestMode, scenario: scenario, seed: seed),
-            lastProfile: LastProfileStore(defaults: suite ?? .standard)
-        )
-        let services = AppDelegate.makeSSHServices(isTestMode: isTestMode, seedSamples: scenarioName != nil)
+        let service = AppDelegate.makeService(isTestMode: isTestMode, scenario: scenario, seed: seed)
+        model = VPNModel(service: service, lastProfile: LastProfileStore(defaults: suite ?? .standard))
+        let services = AppDelegate.makeSSHServices(vpn: service, seedSamples: scenarioName != nil)
         ssh = SSHModel(servers: services.servers, sessions: services.sessions)
         ssh.bypassCheck = services.bypassCheck
         model.registrar = services.registrar
+        // Yardımcıyla yeniden bağlanma tek yoldan geçer (`VPNModel.retryHelper`): VPN profilleri ve sunucu listesi birlikte yenilenir.
+        model.onHelperReconnected = { [weak ssh] in await ssh?.reload() }
+        ssh.retryConnection = { [weak model] in model?.retryHelper() }
         super.init()
     }
 
-    /// SSH tarafının hizmetleri. Bu tek yer gerçek hizmetlerin takılacağı yerdir.
+    /// SSH tarafının hizmetleri.
     struct SSHServices {
         var servers: SSHServerService
         var sessions: SSHSessionService
@@ -55,16 +56,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var bypassCheck: (@Sendable ([SSHServerEntry]) async -> Set<UUID>)?
     }
 
-    // TAKILACAK (2a): yardımcı kuruluysa ve test kipinde değilse buraya gerçek hizmetler konur:
-    //   servers: XPC istemcisi (SSHServerService), sessions: GateGlanceSSH oturum katmanı (SSHSessionService),
-    //   registrar: HelperRegistrationClient (HelperRegistering), bypassCheck: anahtar uyarısı denetimi.
-    // Şimdilik yalnız yerel taklitler var; Sunucular grubunda eklenenler kalıcı olmaz ve "Deneme kipi" rozeti görünür.
-    private static func makeSSHServices(isTestMode: Bool, seedSamples: Bool) -> SSHServices {
-        SSHServices(
-            servers: PreviewSSHServerService(seed: seedSamples ? PreviewSSHSamples.entries() : []),
+    /// Gerçek kipte sunucu kayıtları VPN ile aynı XPC istemcisidir (yeniden bağlanma ikisini birlikte kapsar);
+    /// deneme kipinde bellekte çalışan sahte hizmet ve "Deneme kipi" rozeti.
+    private static func makeSSHServices(vpn: VPNService, seedSamples: Bool) -> SSHServices {
+        let servers: SSHServerService
+        var registrar: HelperRegistering?
+        if let client = vpn as? XPCVPNService {
+            servers = client
+            registrar = XPCHelperRegistrar()
+        } else {
+            servers = FakeSSHServerService(seed: seedSamples ? FakeSSHServerService.samples : [])
+        }
+        return SSHServices(
+            servers: servers,
+            // TAKILACAK (2a): GateGlanceSSH oturum katmanı (SSHSessionService) buraya gelir; şimdilik yerel taklit.
             sessions: PreviewSSHSessionService(),
-            registrar: nil,
-            bypassCheck: nil
+            registrar: registrar,
+            bypassCheck: nil  // TAKILACAK (2a): `~/.ssh/config` anahtar uyarısı denetimi.
         )
     }
 
