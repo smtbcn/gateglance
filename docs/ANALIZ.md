@@ -63,7 +63,7 @@ Kurulum betiği uygulamanın imza şartını root'a ait bir dosyaya yazar. Yard�
 
 Ad-hoc imzada yalnız uygulama kimliğine bakmak işe yaramıyor: aynı kimliği taşıyan sahte bir ikili denetimi geçti, `cdhash` şartı ise onu reddetti [Ö]. Uygulama "hardened runtime" ile imzalanır; bununla `DYLD_INSERT_LIBRARIES` enjeksiyonu engellendi [Ö].
 
-Bu Mac'te iki Developer ID kimliği kayıtlı [Ö]. Sahipleri incelenmedi ve denemelerde kullanılmadı (bkz. karar 1).
+Kullanıcının kendi adına kayıtlı bir Developer ID kimliği var [Ö]; geliştirme derlemeleri onunla imzalanacak (karar 1). `build.sh` kimliği depoya girmeyen yerel bir ayardan okur, ayar yoksa ad-hoc imzalar. İmza henüz denenmedi.
 
 ## 3. VPN şifresinin geçişi
 
@@ -188,7 +188,7 @@ Durumlar: Kapalı, Açılıyor, Açık, Kapanıyor, Koptu, Hata, Dışarıdan a�
 | `Tunnel is up and running` satırı [B] | Açık, simge yeşil |
 | Yanlış şifre (`Could not authenticate`) [B] | Hata. Kendiliğinden yeniden denenmez, hesap kilitlenmesin. |
 | Sertifika değişti (`certificate validation failed`) [B] | Hata. Eski ve yeni parmak izi yan yana gösterilir, yenisi ancak kullanıcı onayıyla kaydedilir. |
-| Uyku-uyanma, ağ değişimi | Süreç ve `ppp` arayüzü denetlenir. Kopmuşsa "Koptu". İsteğe bağlı otomatik yeniden bağlanma: en çok 3 deneme, artan aralık. |
+| Uyku-uyanma, ağ değişimi | Süreç ve `ppp` arayüzü denetlenir. Kopmuşsa "Koptu": simge turuncu olur ve macOS bildirimi gelir. Kendiliğinden yeniden bağlanmaz. |
 | Tünel sessizce ölür | `openfortivpn`, `pppd`'yi canlılık denetimi olmadan başlatıyor [B]. Profile isteğe bağlı "denetim adresi" (adres:port) eklenir; yanıt yoksa simge turuncu olur. |
 | Uygulama çöker veya kapanır | VPN açık kalır, uygulama açılınca durumu yardımcıdan alır. |
 | Yardımcı çöker | launchd yeniden başlatır. Tünel sürer, yardımcı süreci kayıtlı numara ve başlangıç zamanıyla yeniden sahiplenir [T]. |
@@ -203,7 +203,7 @@ Aynı anda tek VPN açılır; başka profil seçilirse önce açık olanı kapat
 Kasa          { sürüm, vpn: [VPNProfili], sunucular: [Sunucu] }
 
 VPNProfili    { id, ad, adres, port, kullanıcı, şifre*, parmakİzleri[],
-                realm?, denetimAdresi?, yenidenBağlan, varsayılan }
+                realm?, denetimAdresi?, varsayılan }
 
 Sunucu        { id, kısaAd, adres, port, kullanıcı, şifre*?, özelAnahtar*?,
                 anahtarParolası*?, sunucuAnahtarları[], kip: şifreli|şifresiz,
@@ -218,7 +218,7 @@ Yardımcı çağrıları: `liste`, `vpnKaydet`, `vpnSil`, `vpnAç(id)`, `vpnKapa
 
 1. **Menü çubuğu simgesi.** Kapalı: sistem renginde. Açılıyor: hareketli. Açık: yeşil. Koptu veya yanıt yok: turuncu. Hata: kırmızı. Durum simge şekliyle de ayrılır. Sol tık varsayılan VPN'i açar/kapatır, sağ tık paneli açar.
 2. **Panel** (330 pt, MacGlance görünümü). Üstte VPN profilleri ve anahtarları, altında SSH sunucuları: ad, kip rozeti, erişim anahtarı. En altta Ayarlar ve Çıkış.
-3. **VPN profili penceresi.** Ad, adres, port, kullanıcı, şifre, parmak izi, denetim adresi, yeniden bağlan.
+3. **VPN profili penceresi.** Ad, adres, port, kullanıcı, şifre, parmak izi, denetim adresi.
 4. **Sunucu penceresi.** Kısa ad, adres, port, kullanıcı, kip, şifre, anahtar yükleme, varsa "Anahtarla atlanabilir" uyarısı.
 5. **Kurulum.** Yardımcı durumu, çalıştırılacak `sudo` komutu, `ssh` bağlantısını ekle/kaldır, oturum açılınca başlat.
 
@@ -262,11 +262,11 @@ Her aşama sonunda durulur ve onay beklenir.
 
 | # | Karar | Öneri |
 |---|---|---|
-| 1 | İmza: ad-hoc mu, Developer ID mi? | Mac'teki Developer ID kimliklerinden biri kişisel olarak kullanıcıya aitse o. Güncellemede `sudo` gerekmez. Şirkete aitse ad-hoc; imza adı herkese görünür. |
+| 1 | İmza: ad-hoc mu, Developer ID mi? | **Karar verildi:** kullanıcının kişisel Developer ID kimliği. |
 | 2 | Sol tık doğrudan VPN'i açıp kapatsın, panel sağ tıkta mı olsun? | Evet. Uygulama üzerinden açık SSH oturumu varsa kapatmadan önce sorsun. |
 | 3 | Şifreli olacak sunucular şifreyle girişi kabul ediyor mu? Bugün anahtarla giriliyor, bilinmiyor. | Önce kontrol edilsin. Kabul etmeyen sunucuda anahtar kasaya alınıp her girişte Touch ID/Mac şifresi sorulsun ("Onaylı" kip). |
 | 4 | Şifreli sunucuların anahtarları `~/.ssh` klasöründen kaldırılsın mı? | Evet, geçişin son adımında. Yoksa kip `ssh -i` ile atlanır. |
-| 5 | Bağlantı kopunca VPN kendiliğinden yeniden açılsın mı? | Ayar olsun, başlangıçta kapalı. |
+| 5 | Bağlantı kopunca VPN kendiliğinden yeniden açılsın mı? | **Karar verildi:** hayır, yalnız uyarı verilir. Otomatik açma ileride eklenebilir. |
 | 6 | Yardımcının bir kez `sudo` ile kurulması uygun mu? | Evet. Betik önce kullanıcıya gösterilir. |
 
-1. aşama için yalnız 1, 2 ve 6 gerekli.
+1. bölüm için 2 ve 6 bekleniyor.
