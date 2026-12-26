@@ -9,6 +9,10 @@ public enum TunnelEvent: Equatable, Sendable {
     case externalAppeared
     case externalGone
     case linkLost
+    /// Süreç başlatılamadı (kopya yok, ayar yazılamadı vb.).
+    case launchFailed(TunnelFailure)
+    /// Kapatma isteğinden sonra süre doldu, süreç hâlâ yaşıyor.
+    case closeTimedOut
 }
 
 /// Saf durum makinesi. Dışarıya hiçbir şey yapmaz; yalnız olaylarla durum değiştirir.
@@ -26,6 +30,13 @@ public struct TunnelMachine: Sendable {
 
     @discardableResult
     public mutating func handle(_ event: TunnelEvent, at now: Date = Date()) -> TunnelStatus {
+        let before = status.state
+        apply(event, at: now)
+        if status.state != before { status.closeStuck = false }
+        return status
+    }
+
+    private mutating func apply(_ event: TunnelEvent, at now: Date) {
         switch event {
         case .connectRequested(let id, let certs):
             switch status.state {
@@ -77,8 +88,13 @@ public struct TunnelMachine: Sendable {
 
         case .linkLost:
             if status.state.isOn { status.state = .dropped }
+
+        case .launchFailed(let failure):
+            if status.state == .connecting { status.state = .failed(failure) }
+
+        case .closeTimedOut:
+            if status.state == .disconnecting { status.closeStuck = true }
         }
-        return status
     }
 
     private mutating func handle(log event: LogEvent, at now: Date) {
@@ -92,7 +108,10 @@ public struct TunnelMachine: Sendable {
         case .closedConnection:
             break
         case .authenticationFailed:
-            lastError = .wrongPassword
+            // Doğrulama kodu istemi görüldüyse ardından gelen "Could not authenticate" onu ezmez.
+            if lastError == nil { lastError = .wrongPassword }
+        case .unreachable:
+            if lastError == nil { lastError = .unreachable }
         case .certificateValidationFailed(let digest):
             reachedGateway = true
             lastError = .certificateChanged(old: knownCerts, new: digest)

@@ -6,12 +6,13 @@ durumu simgenin şeklinden ve renginden gösterir. Arayüz Türkçedir. Dış ba
 
 ## Durum
 
-**Geliştirme aşamasında. Şimdilik gerçek VPN bağlantısı kurmaz.**
+**Geliştirme aşamasında. Henüz gerçek VPN bağlantısı kurmaz.**
 
-Bugünkü sürümde arayüz, durum makinesi ve girdi denetimi hazırdır; bağlantılar bellekte çalışan
-sahte bir hizmetle taklit edilir ve panelde "Deneme kipi" satırı görünür. Hiçbir süreç başlatılmaz,
-ağa dokunulmaz, diske profil ya da şifre yazılmaz (uygulama kapanınca profiller kaybolur).
-Gerçek bağlantıyı kuracak yetkili yardımcı sonraki aşamalarda gelecek.
+Yetkili yardımcı (`gateglance-helper`) yazıldı ve test edildi: şifreli kasa, openfortivpn süreç
+denetimi, XPC arayüzü, istemci denetimi. **Kurulumu henüz yok** (kurulum betiği bir sonraki
+aşamada gelecek). Yardımcı kurulu değilken uygulama bellekte çalışan sahte hizmetle açılır; panelde
+"Deneme kipi" satırı görünür, hiçbir süreç başlatılmaz, ağa dokunulmaz, diske profil ya da şifre
+yazılmaz. Yardımcı kurulunca uygulama otomatik olarak ona bağlanır.
 
 ## Ne yapar
 
@@ -37,7 +38,8 @@ swift test         # birim testleri
 open dist/GateGlance.app
 ```
 
-`build.sh` uygulamayı hardened runtime ile imzalar. İmza kimliği `GATEGLANCE_SIGN_ID` ortam
+`build.sh` yardımcıyı `Contents/Library/HelperTools/` altına koyar; önce yardımcıyı, sonra uygulamayı
+hardened runtime ile imzalar. `CFBundleVersion` artan bir derleme numarasıdır (`BUILD` değişkeni). İmza kimliği `GATEGLANCE_SIGN_ID` ortam
 değişkeninden ya da depoya girmeyen `.signing.local` dosyasından (tek satır, sertifikanın SHA-1 özeti)
 okunur; ikisi de yoksa ad-hoc imzalanır.
 
@@ -47,7 +49,7 @@ Deneme için ortam değişkenleri:
 |---|---|
 | `GATEGLANCE_DEFAULTS_SUITE` | Gerçek tercihlere dokunmadan ayrı bir tercih alanı kullanır. |
 | `GATEGLANCE_ALLOW_MULTIPLE=1` | Tek örnek korumasını atlar. |
-| `GATEGLANCE_FAKE_SCENARIO` | Sahte hizmetin senaryosu: `success`, `wrongPassword`, `certificateChanged`, `dropsAfter`, `slowDisconnect`, `external`. İki örnek profil yükler, bildirim izni istenmez. |
+| `GATEGLANCE_FAKE_SCENARIO` | Sahte hizmetin senaryosu: `success`, `wrongPassword`, `certificateChanged`, `dropsAfter`, `slowDisconnect`, `stuckDisconnect`, `external`. İki örnek profil yükler, bildirim izni istenmez. |
 
 ```sh
 dist/GateGlance.app/Contents/MacOS/GateGlance --snapshot <dizin>   # panel, pencereler ve simgeler PNG (açık/koyu)
@@ -55,7 +57,9 @@ dist/GateGlance.app/Contents/MacOS/GateGlance --snapshot <dizin>   # panel, penc
 
 ## Yapı
 
-- `GateGlanceCore`: AppKit içermeyen mantık (profil, girdi denetimi, durum makinesi, günlük çözümleyici, sahte hizmet).
+- `GateGlanceCore`: AppKit içermeyen mantık (profil, girdi denetimi, durum makinesi, günlük çözümleyici, sahte hizmet, XPC istemcisi).
+- `GateGlanceHelperCore`: yardımcının kütüphanesi (kasa, anahtar sağlayıcı, tünel denetleyicisi, istemci politikası, XPC sunucusu).
+- `gateglance-helper`: yardımcı ikilisi (yalnız `main`; root değilse hiçbir şey yazmadan çıkar).
 - `GateGlance`: menü çubuğu uygulaması.
 - `docs/ANALIZ.md`: mimari, tehdit modeli ve aşamalar.
 

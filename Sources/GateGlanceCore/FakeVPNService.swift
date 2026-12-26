@@ -6,6 +6,8 @@ public enum FakeScenario: String, CaseIterable, Sendable {
     case certificateChanged
     case dropsAfter
     case slowDisconnect
+    /// Kapatma isteğinden sonra süreç kapanmaz; "Zorla kapat" gerekir.
+    case stuckDisconnect
     case external
 }
 
@@ -15,16 +17,21 @@ public struct FakeTimings: Sendable {
     public var drop: Duration
     public var disconnect: Duration
     public var slowDisconnect: Duration
+    /// `stuckDisconnect`: "kapanmadı" bilgisinin geldiği süre.
+    public var stuck: Duration
 
-    public init(step: Duration, drop: Duration, disconnect: Duration, slowDisconnect: Duration) {
+    public init(step: Duration, drop: Duration, disconnect: Duration, slowDisconnect: Duration, stuck: Duration = .zero) {
         self.step = step
         self.drop = drop
         self.disconnect = disconnect
         self.slowDisconnect = slowDisconnect
+        self.stuck = stuck
     }
 
     public static let zero = FakeTimings(step: .zero, drop: .zero, disconnect: .zero, slowDisconnect: .zero)
-    public static let demo = FakeTimings(step: .milliseconds(600), drop: .seconds(8), disconnect: .milliseconds(400), slowDisconnect: .seconds(6))
+    public static let demo = FakeTimings(
+        step: .milliseconds(600), drop: .seconds(8), disconnect: .milliseconds(400), slowDisconnect: .seconds(6), stuck: .seconds(4)
+    )
 }
 
 /// Bellekte çalışan sahte hizmet: hiçbir süreç başlatmaz, ağa dokunmaz, diske yazmaz.
@@ -115,6 +122,11 @@ public actor FakeVPNService: VPNService {
         }
     }
 
+    public func forceClose() async throws {
+        guard machine.status.state == .disconnecting, machine.status.closeStuck else { throw VPNServiceError.notStuck }
+        feed(.processExited(code: nil))
+    }
+
     public func statusUpdates() -> AsyncStream<TunnelStatus> {
         let id = UUID()
         let (stream, continuation) = AsyncStream.makeStream(of: TunnelStatus.self)
@@ -176,6 +188,12 @@ public actor FakeVPNService: VPNService {
     }
 
     private func runDisconnect(generation mine: Int) async {
+        if scenario == .stuckDisconnect {
+            await pause(timings.stuck)
+            guard !Task.isCancelled, generation == mine else { return }
+            feed(.closeTimedOut)
+            return
+        }
         await pause(scenario == .slowDisconnect ? timings.slowDisconnect : timings.disconnect)
         guard !Task.isCancelled, generation == mine else { return }
         feed(.logLine("INFO:  Closed connection to gateway."))

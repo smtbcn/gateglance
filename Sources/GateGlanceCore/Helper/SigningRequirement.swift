@@ -1,0 +1,36 @@
+import Foundation
+import Security
+
+/// Kod imzası şartı metinleri. Şart `NSXPCConnection.setCodeSigningRequirement`'a verilmeden önce
+/// `SecRequirementCreateWithString` ile doğrulanır; geçersiz metin istisna fırlattırır.
+public enum SigningRequirement {
+    public static func isValid(_ text: String) -> Bool {
+        var requirement: SecRequirement?
+        return !text.isEmpty && text.utf8.count <= 4096
+            && SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess && requirement != nil
+    }
+
+    /// Dize içinde kullanılacak değerden tırnak, ters bölü ve denetim karakterlerini dışlar; bulunursa nil.
+    static func quoted(_ value: String) -> String? {
+        guard !value.isEmpty, value.unicodeScalars.allSatisfy({ $0.isASCII && $0.value >= 0x20 && $0 != "\"" && $0 != "\\" }) else {
+            return nil
+        }
+        return "\"\(value)\""
+    }
+
+    /// `identifier "<kimlik>"` ve varsa ekip, varsa cdhash. Ekip kimliği 10 karakterlik harf-rakamdır.
+    public static func requirement(identifier: String, teamID: String?, cdhash: String?) -> String? {
+        guard let id = quoted(identifier) else { return nil }
+        var parts = ["identifier \(id)"]
+        if let teamID {
+            guard teamID.count == 10, teamID.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return nil }
+            parts.append("anchor apple generic")
+            parts.append("certificate leaf[subject.OU] = \"\(teamID)\"")
+        }
+        if let cdhash {
+            guard cdhash.count == 40, cdhash.allSatisfy({ $0.isHexDigit && $0.isASCII }) else { return nil }
+            parts.append("cdhash H\"\(cdhash.lowercased())\"")
+        }
+        return parts.joined(separator: " and ")
+    }
+}

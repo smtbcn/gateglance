@@ -9,18 +9,25 @@ cd "$(dirname "$0")"
 APP_NAME="GateGlance"
 BUNDLE_ID="com.smtbcn.gateglance"
 VERSION="0.1.0"
+# Artan derleme numarası (CFBundleVersion). Yardımcı, kayıtlı numaradan düşük istemciyi reddeder; her sürümde artırılır.
+BUILD=2
+HELPER_NAME="gateglance-helper"
+HELPER_ID="com.smtbcn.gateglance.helper"
 DIST="dist"
 APP="$DIST/$APP_NAME.app"
 SIGN_TIMEOUT=60
 
 echo "Derleniyor (release)..."
 swift build -c release
-BIN="$(swift build -c release --show-bin-path)/$APP_NAME"
+BIN_DIR="$(swift build -c release --show-bin-path)"
+BIN="$BIN_DIR/$APP_NAME"
+HELPER_BIN="$BIN_DIR/$HELPER_NAME"
 
 echo "Paket hazırlanıyor: $APP"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Library/HelperTools"
 cp "$BIN" "$APP/Contents/MacOS/$APP_NAME"
+cp "$HELPER_BIN" "$APP/Contents/Library/HelperTools/$HELPER_NAME"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -48,7 +55,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key>
     <string>$VERSION</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>$BUILD</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -72,8 +79,11 @@ if [ -n "$SIGN_ID" ] && ! [[ "$SIGN_ID" =~ ^[0-9A-Fa-f]{40}$ ]]; then
 fi
 
 # codesign Anahtarlık izni için bekleyebilir; süre dolarsa süreç sonlandırılır.
+# Kullanım: sign_with_timeout <kimlik> <hedef> [ek codesign argümanları...]
 sign_with_timeout() {
-    codesign --force --options runtime --timestamp=none --sign "$1" "$APP" &
+    local identity="$1" target="$2"
+    shift 2
+    codesign --force --options runtime --timestamp=none "$@" --sign "$identity" "$target" &
     local pid=$! waited=0
     while kill -0 "$pid" 2>/dev/null; do
         if [ "$waited" -ge "$SIGN_TIMEOUT" ]; then
@@ -87,19 +97,24 @@ sign_with_timeout() {
     wait "$pid"
 }
 
+# Önce yardımcı (sertifika kimliği sabit), sonra uygulama: uygulama imzası içindeki yardımcıyı da mühürler.
+HELPER_PATH="$APP/Contents/Library/HelperTools/$HELPER_NAME"
 SIGNED_WITH="ad-hoc"
 if [ -n "$SIGN_ID" ]; then
-    echo "İmzalanıyor (en çok ${SIGN_TIMEOUT} sn)..."
-    if sign_with_timeout "$SIGN_ID"; then
+    echo "İmzalanıyor: yardımcı, sonra uygulama (her biri en çok ${SIGN_TIMEOUT} sn)..."
+    if sign_with_timeout "$SIGN_ID" "$HELPER_PATH" --identifier "$HELPER_ID" \
+        && sign_with_timeout "$SIGN_ID" "$APP"; then
         SIGNED_WITH="kimlikli"
     else
         echo "Uyarı: kimlikle imzalanamadı (süre doldu ya da hata), ad-hoc imzaya dönülüyor."
     fi
 fi
 if [ "$SIGNED_WITH" = "ad-hoc" ]; then
-    echo "Ad-hoc imzalanıyor..."
+    echo "Ad-hoc imzalanıyor: yardımcı, sonra uygulama..."
+    codesign --force --options runtime --identifier "$HELPER_ID" --sign - "$HELPER_PATH"
     codesign --force --options runtime --sign - "$APP"
 fi
-codesign --verify --strict "$APP"
+codesign --verify --strict "$HELPER_PATH"
+codesign --verify --deep --strict "$APP"
 
-echo "Tamam: $APP ($SIGNED_WITH imza)"
+echo "Tamam: $APP (derleme $BUILD, $SIGNED_WITH imza)"

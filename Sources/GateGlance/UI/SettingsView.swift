@@ -4,6 +4,7 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var settings: Settings
     @ObservedObject var loginItem: LoginItem
+    @ObservedObject var model: VPNModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -31,16 +32,31 @@ struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("Yardımcı").font(.headline)
-                Label {
-                    Text("Yardımcı kurulu değil")
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                if model.isHelperInstalled {
+                    Label {
+                        Text("Yardımcı kurulu")
+                    } icon: {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    }
+                    .font(.callout)
+                    Text("Kasa anahtarı: \(model.helperInfo?.vaultKey.label ?? "okunamadı")")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Label {
+                        Text("Yardımcı kurulu değil")
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                    .font(.callout)
+                    Text("Gerçek VPN bağlantısı için yardımcının kurulması gerekir. Kurulana kadar uygulama deneme kipinde çalışır.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Kasa anahtarı: yok (deneme kipi)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .font(.callout)
-                Text("Gerçek VPN bağlantısı için yardımcının kurulması gerekir. Kurulana kadar uygulama deneme kipinde çalışır.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Divider()
@@ -51,5 +67,6 @@ struct SettingsView: View {
         }
         .padding(20)
         .frame(width: 400)
+        .task { await model.loadHelperInfo() }
     }
 }

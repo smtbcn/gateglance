@@ -119,15 +119,17 @@ struct ProfileRow: View {
 
     var body: some View {
         let state = model.state(for: entry.id)
+        let unresponsive = state.isOn && model.noResponse
+        let stuck = state == .disconnecting && model.status.closeStuck
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                StateGlyph(state: model.status.state == .external ? .off : state)
+                StateGlyph(state: model.status.state == .external ? .off : state, noResponse: unresponsive)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(entry.profile.name)
                         .font(.callout)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                    Text(entry.hasPassword ? state.rowText : "Şifre kayıtlı değil")
+                    Text(entry.hasPassword ? rowText(state, unresponsive: unresponsive, stuck: stuck) : "Şifre kayıtlı değil")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -153,13 +155,23 @@ struct ProfileRow: View {
                 .labelsHidden()
                 .disabled(state == .disconnecting || model.status.state == .external)
                 .accessibilityLabel("\(entry.profile.name) bağlantısı")
-                .accessibilityValue(state.rowText)
+                .accessibilityValue(rowText(state, unresponsive: unresponsive, stuck: stuck))
             }
 
             if model.pendingSwitch == entry.id { switchConfirm }
+            if unresponsive {
+                NoticeBox(kind: .warning, text: "Tünel açık görünüyor ama denetim adresi yanıt vermiyor. Bağlantı çalışmıyor olabilir.")
+            }
+            if stuck { stuckBox }
             problemBox(for: state)
         }
         .accessibilityElement(children: .contain)
+    }
+
+    private func rowText(_ state: TunnelState, unresponsive: Bool, stuck: Bool) -> String {
+        if unresponsive { return "Açık · yanıt yok" }
+        if stuck { return "Kapanmıyor…" }
+        return state.rowText
     }
 
     private func isOn(_ state: TunnelState) -> Bool {
@@ -180,6 +192,30 @@ struct ProfileRow: View {
                     .buttonStyle(.borderedProminent)
             }
             .controlSize(.small)
+        }
+    }
+
+    // MARK: Kapanmayan tünel
+
+    /// Süreç kapatma isteğine yanıt vermedi. Zorla kapatma rotaları geri almaz; bu yüzden ayrıca sorulur.
+    private var stuckBox: some View {
+        NoticeBox(kind: .warning, text: "Bağlantı 10 saniyede kapanmadı. Birkaç saniye daha bekleyebilir ya da zorla kapatabilirsiniz.") {
+            if model.pendingForceClose {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Zorla kapatma rotaları ve DNS ayarlarını geri almaz; ağ bağlantınız bozulabilir. Yine de kapatılsın mı?")
+                        .font(.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Vazgeç") { model.pendingForceClose = false }
+                        Button("Zorla kapat") { model.forceClose() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    .controlSize(.small)
+                }
+            } else {
+                Button("Zorla kapat…") { model.pendingForceClose = true }
+                    .controlSize(.small)
+            }
         }
     }
 

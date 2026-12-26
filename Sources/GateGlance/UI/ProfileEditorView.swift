@@ -56,7 +56,11 @@ final class ProfileEditorModel: ObservableObject {
                 clearSecrets()
                 close()
             } catch let error as VPNServiceError {
-                if case .invalid(let found) = error { errors = found } else { formError = error.message }
+                switch error {
+                case .invalid(let found): errors = found
+                case .authorizationRequired: formError = ProfileChangePolicy.deniedMessage
+                default: formError = error.message
+                }
             } catch {
                 formError = "Kaydedilemedi."
             }

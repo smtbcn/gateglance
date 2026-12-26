@@ -17,6 +17,9 @@ enum SnapshotMode {
         var status: (UUID?) -> TunnelStatus
         var pendingTrust = false
         var pendingSwitchIndex: Int?
+        var pendingForceClose = false
+        var noResponse = false
+        var closeStuck = false
     }
 
     static func run(directory: String) {
@@ -42,6 +45,9 @@ enum SnapshotMode {
             PanelCase(name: "aciliyor", entries: two, status: { TunnelStatus(state: .connecting, profileID: $0) }),
             PanelCase(name: "acik", entries: two, status: { TunnelStatus(state: .on(since: sampleSince), profileID: $0) }),
             PanelCase(name: "gecis-onayi", entries: two, status: { TunnelStatus(state: .on(since: sampleSince), profileID: $0) }, pendingSwitchIndex: 1),
+            PanelCase(name: "yanit-yok", entries: two, status: { TunnelStatus(state: .on(since: sampleSince), profileID: $0) }, noResponse: true),
+            PanelCase(name: "kapanmadi", entries: two, status: { TunnelStatus(state: .disconnecting, profileID: $0, closeStuck: true) }, closeStuck: true),
+            PanelCase(name: "zorla-kapat-onay", entries: two, status: { TunnelStatus(state: .disconnecting, profileID: $0, closeStuck: true) }, pendingForceClose: true, closeStuck: true),
             PanelCase(name: "koptu", entries: two, status: { TunnelStatus(state: .dropped, profileID: $0) }),
             PanelCase(name: "yanlis-sifre", entries: two, status: { TunnelStatus(state: .failed(.wrongPassword), profileID: $0) }),
             PanelCase(name: "sertifika", entries: two, status: { TunnelStatus(state: .failed(.certificateChanged(old: [digestOld], new: digestNew)), profileID: $0) }),
@@ -55,8 +61,9 @@ enum SnapshotMode {
             let background = Color(nsColor: .windowBackgroundColor)
 
             for item in cases {
-                let model = VPNModel(service: service, entries: item.entries, status: item.status(item.entries.first?.id))
+                let model = VPNModel(service: service, entries: item.entries, status: item.status(item.entries.first?.id), noResponse: item.noResponse)
                 model.pendingTrust = item.pendingTrust
+                model.pendingForceClose = item.pendingForceClose
                 if let index = item.pendingSwitchIndex { model.pendingSwitch = item.entries[index].id }
                 write(
                     PanelView(model: model, actions: PanelActions()).background(background),
@@ -84,8 +91,16 @@ enum SnapshotMode {
             write(ProfileEditorView(model: existing).background(background), appearance: appearance,
                   to: outputURL.appendingPathComponent("profil-kayitli-\(suffix).png"))
 
-            write(SettingsView(settings: settings, loginItem: loginItem).background(background), appearance: appearance,
+            let denied = ProfileEditorModel(vpn: vpn, entry: two[0])
+            denied.formError = ProfileChangePolicy.deniedMessage
+            write(ProfileEditorView(model: denied).background(background), appearance: appearance,
+                  to: outputURL.appendingPathComponent("profil-onay-reddedildi-\(suffix).png"))
+
+            write(SettingsView(settings: settings, loginItem: loginItem, model: vpn).background(background), appearance: appearance,
                   to: outputURL.appendingPathComponent("ayarlar-\(suffix).png"))
+            let installed = VPNModel(service: service, entries: two, status: .off, helperInfo: HelperInfo(vaultKey: .secureEnclave), helperInstalled: true)
+            write(SettingsView(settings: settings, loginItem: loginItem, model: installed).background(background), appearance: appearance,
+                  to: outputURL.appendingPathComponent("ayarlar-yardimci-\(suffix).png"))
 
             writeMenuBar(appearance: appearance, dark: dark, to: outputURL.appendingPathComponent("menubar-\(suffix).png"))
         }
@@ -144,10 +159,10 @@ enum SnapshotMode {
 
     /// Tüm menü çubuğu simgeleri, menü çubuğu zemini üzerinde, altlarında adlarıyla.
     private static func writeMenuBar(appearance: NSAppearance, dark: Bool, to url: URL) {
-        let items: [(String, TunnelState?, Int)] = [
-            ("Kapalı", .off, 0), ("Açılıyor", .connecting, 0), ("Açılıyor (sönük)", .connecting, 1), ("Açık", .on(since: Date()), 0),
-            ("Kapanıyor", .disconnecting, 0), ("Koptu", .dropped, 0), ("Hata", .failed(.wrongPassword), 0),
-            ("Dışarıdan açık", .external, 0), ("Profil yok", nil, 0),
+        let items: [(String, StatusIconKind, Int)] = [
+            ("Kapalı", .off, 0), ("Açılıyor", .connecting, 0), ("Açılıyor (sönük)", .connecting, 1), ("Açık", .on, 0),
+            ("Kapanıyor", .disconnecting, 0), ("Koptu", .dropped, 0), ("Yanıt yok", .noResponse, 0), ("Hata", .failed, 0),
+            ("Dışarıdan açık", .external, 0), ("Profil yok", .noProfile, 0),
         ]
         let cell: CGFloat = 78
         let canvas = NSSize(width: cell * CGFloat(items.count), height: 52)

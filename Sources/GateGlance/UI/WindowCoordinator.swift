@@ -36,7 +36,7 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
             present(settingsWindow)
             return
         }
-        let window = makeWindow(title: "GateGlance Ayarları", content: SettingsView(settings: settings, loginItem: loginItem))
+        let window = makeWindow(title: "GateGlance Ayarları", content: SettingsView(settings: settings, loginItem: loginItem, model: vpn))
         settingsWindow = window
         present(window)
     }

@@ -42,11 +42,13 @@ extension TunnelState {
 /// Durum simgesi: şekil + renk.
 struct StateGlyph: View {
     let state: TunnelState
+    /// Tünel açık ama denetim adresi yanıt vermiyor: turuncu uyarı simgesi.
+    var noResponse = false
 
     var body: some View {
-        Image(systemName: state.symbolName)
+        Image(systemName: noResponse ? "exclamationmark.shield.fill" : state.symbolName)
             .font(.system(size: 15))
-            .foregroundStyle(state.tint)
+            .foregroundStyle(noResponse ? Color.orange : state.tint)
             .frame(width: 20, height: 20)
             .accessibilityHidden(true)
     }

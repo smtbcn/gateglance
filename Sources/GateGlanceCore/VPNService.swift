@@ -7,6 +7,13 @@ public enum VPNServiceError: Error, Equatable, Sendable {
     case externalActive
     case alreadyActive
     case profileInUse
+    /// Hassas işlem için sistem onayı yok ya da doğrulanamadı.
+    case authorizationRequired
+    /// Kasa açılamadı (anahtar, bozuk dosya, izin). Kasanın üzerine hiçbir şey yazılmaz.
+    case vaultUnavailable
+    case helperUnavailable
+    /// Zorla kapatma yalnız kapanmayan tünel için.
+    case notStuck
 
     public var message: String {
         switch self {
@@ -17,22 +24,38 @@ public enum VPNServiceError: Error, Equatable, Sendable {
         case .externalActive: return "Başka bir VPN açık. Önce onu kapatın."
         case .alreadyActive: return "Bir VPN bağlantısı zaten açık ya da açılıyor."
         case .profileInUse: return "Bağlantısı açık olan profil silinemez."
+        case .authorizationRequired: return "Bu işlem sistem onayı gerektiriyor ve onaylanamadı."
+        case .vaultUnavailable: return "Kasa açılamadı. Kasa dosyasının üzerine yazılmadı."
+        case .helperUnavailable: return "Yardımcıya ulaşılamadı."
+        case .notStuck: return "Zorla kapatma yalnız kapanmayan bağlantı için kullanılır."
         }
     }
 }
 
-/// VPN işlerini yürüten hizmet. Gerçek istemci (yardımcıyla konuşan) ayrı bir aşamada gelecek;
-/// bu arada `FakeVPNService` kullanılır.
+/// VPN işlerini yürüten hizmet. Gerçek istemci yardımcıyla XPC üzerinden konuşur (`XPCVPNService`);
+/// yardımcı kurulu değilken `FakeVPNService` kullanılır.
 public protocol VPNService: Sendable {
     /// Gerçek bağlantı kurmayan sahte hizmet mi (arayüz "Deneme kipi" gösterir).
     var isSimulated: Bool { get }
 
-    func profiles() async -> [ProfileEntry]
+    func profiles() async throws -> [ProfileEntry]
     /// `newPassword` boşsa kayıtlı şifre korunur; yeni profilde şifre zorunludur.
     func save(_ profile: VPNProfile, newPassword: Secret?) async throws
     func delete(id: UUID) async throws
     func connect(id: UUID) async throws
     func disconnect() async
+    /// Yalnız `closeStuck` iken: süreci SIGKILL ile sonlandırır (rotalar geri alınmaz).
+    func forceClose() async throws
+    /// Uyanma ve ağ değişiminde: süreç ve dışarıdan açık VPN yeniden denetlenir.
+    func refresh() async
+    /// Yardımcı bilgisi (kasa anahtarı türü). Sahte hizmette nil.
+    func helperInfo() async -> HelperInfo?
     /// İlk değer güncel durumdur; sonra değişiklikler gelir.
     func statusUpdates() async -> AsyncStream<TunnelStatus>
+}
+
+extension VPNService {
+    public func forceClose() async throws {}
+    public func refresh() async {}
+    public func helperInfo() async -> HelperInfo? { nil }
 }

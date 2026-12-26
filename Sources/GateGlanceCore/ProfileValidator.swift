@@ -50,10 +50,13 @@ public struct ProfileValidation: Equatable, Sendable {
 
 /// ANALIZ 2. bölümdeki girdi kuralları. Hem kayıtta hem bağlantı anında çalıştırılır.
 public enum ProfileValidator {
+    // Sınırlar openfortivpn 1.24.2 `src/config.h` tampon boylarıdır (USERNAME_SIZE, REALM_SIZE,
+    // GATEWAY_HOST_SIZE, PASSWORD_SIZE). Bu boydan uzun değerler sessizce kesilir; bu yüzden reddedilir.
+    // Kullanıcı adı, realm ve şifre bayt cinsindendir (ASCII dışı harfler birden çok bayt tutar).
     public static let maxNameLength = 64
     public static let maxHostLength = 253
-    public static let maxUsernameLength = 128
-    public static let maxRealmLength = 128
+    public static let maxUsernameBytes = 64
+    public static let maxRealmBytes = 63
     public static let maxPasswordBytes = 256
     public static let maxFingerprints = 8
 
@@ -96,12 +99,12 @@ public enum ProfileValidator {
     // MARK: Alanlar
 
     public static func validateName(_ value: String) -> Result<String, FieldError> {
-        if let issue = textIssue(value, label: "Ad", maxLength: maxNameLength, allowHash: true) { return .failure(issue) }
+        if let issue = textIssue(value, label: "Ad", limit: .characters(maxNameLength), allowHash: true) { return .failure(issue) }
         return .success(value)
     }
 
     public static func validateUsername(_ value: String) -> Result<String, FieldError> {
-        if let issue = textIssue(value, label: "Kullanıcı adı", maxLength: maxUsernameLength, allowHash: false) {
+        if let issue = textIssue(value, label: "Kullanıcı adı", limit: .bytes(maxUsernameBytes), allowHash: false) {
             return .failure(issue)
         }
         return .success(value)
@@ -110,7 +113,7 @@ public enum ProfileValidator {
     /// Boş olabilir; boşsa `nil` döner.
     public static func validateRealm(_ value: String) -> Result<String?, FieldError> {
         if value.isEmpty { return .success(nil) }
-        if let issue = textIssue(value, label: "Realm", maxLength: maxRealmLength, allowHash: false) { return .failure(issue) }
+        if let issue = textIssue(value, label: "Realm", limit: .bytes(maxRealmBytes), allowHash: false) { return .failure(issue) }
         return .success(value)
     }
 
@@ -195,10 +198,22 @@ public enum ProfileValidator {
     // MARK: Yardımcılar
 
     /// Kullanıcı adı, realm ve ad için ortak denetim. Boş değer ayrı ele alınır.
-    private static func textIssue(_ value: String, label: String, maxLength: Int, allowHash: Bool) -> FieldError? {
+    private enum Limit {
+        case characters(Int)
+        case bytes(Int)
+    }
+
+    private static func textIssue(_ value: String, label: String, limit: Limit, allowHash: Bool) -> FieldError? {
         if value.isEmpty { return FieldError("\(label) boş olamaz.") }
         let scalars = value.unicodeScalars
-        if scalars.count > maxLength { return FieldError("\(label) en fazla \(maxLength) karakter olabilir.") }
+        switch limit {
+        case .characters(let max):
+            if scalars.count > max { return FieldError("\(label) en fazla \(max) karakter olabilir.") }
+        case .bytes(let max):
+            if value.utf8.count > max {
+                return FieldError("\(label) en fazla \(max) bayt olabilir (ASCII dışı harfler birden çok bayt tutar).")
+            }
+        }
         if let first = scalars.first, first.properties.isWhitespace { return FieldError("\(label) boşlukla başlayamaz.") }
         if let last = scalars.last, last.properties.isWhitespace { return FieldError("\(label) boşlukla bitemez.") }
         if scalars.contains(where: isForbiddenScalar) { return FieldError("\(label) satır sonu ya da denetim karakteri içeremez.") }

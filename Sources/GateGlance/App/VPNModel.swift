@@ -13,7 +13,13 @@ final class VPNModel: ObservableObject {
     @Published var pendingSwitch: UUID?
     /// "Yeni sertifikaya güven" için satır içi onay.
     @Published var pendingTrust = false
+    /// Kapanmayan tünel için "Zorla kapat" onayı.
+    @Published var pendingForceClose = false
     @Published var notice: String?
+    /// Denetim adresi art arda 3 kez yanıt vermedi (tünel açık sayılmaya devam eder).
+    @Published private(set) var noResponse = false
+    /// Ayarlar için: kasa anahtarının türü (yardımcı yoksa nil).
+    @Published private(set) var helperInfo: HelperInfo?
 
     /// nil: yeni profil.
     var openEditor: (UUID?) -> Void = { _ in }
@@ -22,18 +28,36 @@ final class VPNModel: ObservableObject {
 
     private var switchTarget: UUID?
     private var streamTask: Task<Void, Never>?
+    private var probeMonitor: ProbeMonitor?
+    private var probingProfile: UUID?
+    private let probe: @Sendable (String) async -> Bool
 
     var isSimulated: Bool { service.isSimulated }
+    private var helperInstalledOverride: Bool?
+    /// Gerçek yardımcıya bağlı mı (anlık görüntüde zorlanabilir).
+    var isHelperInstalled: Bool { helperInstalledOverride ?? !service.isSimulated }
 
-    init(service: VPNService) {
+    init(service: VPNService, probe: @escaping @Sendable (String) async -> Bool = { await TCPProbe.check(address: $0) }) {
         self.service = service
+        self.probe = probe
     }
 
     /// Anlık görüntü için: hizmete bağlanmadan hazır durum.
-    init(service: VPNService, entries: [ProfileEntry], status: TunnelStatus) {
+    init(
+        service: VPNService, entries: [ProfileEntry], status: TunnelStatus, noResponse: Bool = false,
+        helperInfo: HelperInfo? = nil, helperInstalled: Bool? = nil
+    ) {
         self.service = service
+        self.helperInfo = helperInfo
+        self.helperInstalledOverride = helperInstalled
+        self.probe = { _ in true }
         self.entries = entries
         self.status = status
+        self.noResponse = noResponse
+    }
+
+    func loadHelperInfo() async {
+        if let info = await service.helperInfo() { helperInfo = info }
     }
 
     func start() {
@@ -47,7 +71,13 @@ final class VPNModel: ObservableObject {
     }
 
     func reload() async {
-        entries = await service.profiles()
+        do {
+            entries = try await service.profiles()
+        } catch let error as VPNServiceError {
+            notice = error.message
+        } catch {
+            notice = "Profiller okunamadı."
+        }
     }
 
     // MARK: Türetilmiş
@@ -65,21 +95,11 @@ final class VPNModel: ObservableObject {
 
     /// Menü çubuğu simgesinin erişilebilirlik etiketi ve araç ipucu.
     var summary: String {
-        if status.state == .external { return "GateGlance: başka bir VPN açık" }
-        if entries.isEmpty { return "GateGlance: profil yok" }
-        // Etkin profil yoksa tek profilin adı kullanılır; birden çoksa ad verilmez.
-        let name = (entry(status.profileID) ?? (entries.count == 1 ? entries.first : nil))?.profile.name ?? "VPN"
-        let word: String
-        switch status.state {
-        case .off: word = "kapalı"
-        case .connecting: word = "açılıyor"
-        case .on: word = "açık"
-        case .disconnecting: word = "kapanıyor"
-        case .dropped: word = "koptu"
-        case .failed(let failure): word = "hata, \(failure.shortName)"
-        case .external: word = "açık"
-        }
-        return "GateGlance: \(name) \(word)"
+        StatusPresentation.summary(status: status, entries: entries, noResponse: noResponse)
+    }
+
+    var iconKind: StatusIconKind {
+        StatusPresentation.iconKind(status: status, noResponse: noResponse, hasProfiles: !entries.isEmpty)
     }
 
     // MARK: Eylemler
@@ -131,6 +151,25 @@ final class VPNModel: ObservableObject {
         Task { await service.disconnect() }
     }
 
+    /// Kapanmayan süreci SIGKILL ile sonlandırır; rotalar geri alınmaz.
+    func forceClose() {
+        pendingForceClose = false
+        Task {
+            do {
+                try await service.forceClose()
+            } catch let error as VPNServiceError {
+                notice = error.message
+            } catch {
+                notice = "Zorla kapatılamadı."
+            }
+        }
+    }
+
+    /// Uyanma ve ağ değişiminde yardımcıdan güncel durumu ister.
+    func refresh() {
+        Task { await service.refresh() }
+    }
+
     func confirmSwitch() {
         guard let target = pendingSwitch else { return }
         pendingSwitch = nil
@@ -175,7 +214,11 @@ final class VPNModel: ObservableObject {
         let previous = status
         guard next != previous else { return }
         status = next
-        if next.state != previous.state { pendingTrust = false }
+        if next.state != previous.state {
+            pendingTrust = false
+            pendingForceClose = false
+        }
+        updateProbe()
         if case .on = next.state, !previous.state.isOn { onConnected() }
         if previous.state.isOn, next.state == .dropped {
             onDropped(entry(next.profileID)?.profile.name ?? "VPN")
@@ -184,5 +227,27 @@ final class VPNModel: ObservableObject {
             switchTarget = nil
             connect(target)
         }
+    }
+
+    // MARK: Canlılık denetimi
+
+    /// Tünel açıkken ve profilde denetim adresi varsa TCP denemesini uygulama yapar (root değil).
+    private func updateProbe() {
+        guard status.state.isOn, let id = status.profileID, let address = entry(id)?.profile.probeAddress else {
+            if probingProfile != nil || noResponse {
+                probingProfile = nil
+                let monitor = probeMonitor
+                noResponse = false
+                Task { await monitor?.stop() }
+            }
+            return
+        }
+        guard probingProfile != id else { return }
+        probingProfile = id
+        let monitor = probeMonitor ?? ProbeMonitor(probe: probe, onChange: { [weak self] value in
+            Task { @MainActor in self?.noResponse = value }
+        })
+        probeMonitor = monitor
+        Task { await monitor.start(address: address) }
     }
 }

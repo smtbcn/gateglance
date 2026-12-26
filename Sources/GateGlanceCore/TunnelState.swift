@@ -1,6 +1,6 @@
 import Foundation
 
-public enum TunnelFailure: Equatable, Sendable {
+public enum TunnelFailure: Equatable, Codable, Sendable {
     case wrongPassword
     /// `old`: profilde kayıtlı parmak izleri; `new`: sunucunun gösterdiği (okunabildiyse).
     case certificateChanged(old: [String], new: String?)
@@ -52,7 +52,7 @@ public enum TunnelFailure: Equatable, Sendable {
     }
 }
 
-public enum TunnelState: Equatable, Sendable {
+public enum TunnelState: Equatable, Codable, Sendable {
     case off
     case connecting
     case on(since: Date)
@@ -77,13 +77,16 @@ public enum TunnelState: Equatable, Sendable {
 }
 
 /// Durum ve bu durumun ilgili olduğu profil.
-public struct TunnelStatus: Equatable, Sendable {
+public struct TunnelStatus: Equatable, Codable, Sendable {
     public var state: TunnelState
     public var profileID: UUID?
+    /// Kapatma isteği verildi ama süreç süresi içinde kapanmadı. Yalnız `.disconnecting` iken doğrudur.
+    public var closeStuck: Bool
 
-    public init(state: TunnelState = .off, profileID: UUID? = nil) {
+    public init(state: TunnelState = .off, profileID: UUID? = nil, closeStuck: Bool = false) {
         self.state = state
         self.profileID = profileID
+        self.closeStuck = closeStuck
     }
 
     public static let off = TunnelStatus()

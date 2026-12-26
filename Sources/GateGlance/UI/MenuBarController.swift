@@ -7,13 +7,13 @@ import SwiftUI
 enum StatusIcon {
     /// `frame` 1: açılıyor/kapanıyor animasyonunun sönük karesi.
     @MainActor
-    static func image(for state: TunnelState?, frame: Int = 0, accessibilityLabel: String? = nil) -> NSImage {
-        let symbol = symbolName(for: state)
+    static func image(for kind: StatusIconKind, frame: Int = 0, accessibilityLabel: String? = nil) -> NSImage {
+        let symbol = symbolName(for: kind)
         let base = NSImage(systemSymbolName: symbol, accessibilityDescription: accessibilityLabel)
             ?? NSImage(systemSymbolName: "shield", accessibilityDescription: accessibilityLabel)
             ?? NSImage()
         let result: NSImage
-        if let color = color(for: state) {
+        if let color = color(for: kind) {
             // Dolgu renkli, içindeki işaret (tik, ünlem, çarpı) beyaz: durum renkten bağımsız da okunur.
             let configuration = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold, scale: .medium)
                 .applying(NSImage.SymbolConfiguration(paletteColors: [.white, color]))
@@ -37,22 +37,29 @@ enum StatusIcon {
         return result
     }
 
-    static func symbolName(for state: TunnelState?) -> String {
-        state?.symbolName ?? "shield"
-    }
-
-    /// nil: şablon (sistem rengi).
-    static func color(for state: TunnelState?) -> NSColor? {
-        switch state {
-        case .on, .external: return .systemGreen
-        case .dropped: return .systemOrange
-        case .failed: return .systemRed
-        case .off, .connecting, .disconnecting, nil: return nil
+    static func symbolName(for kind: StatusIconKind) -> String {
+        switch kind {
+        case .noProfile, .off: return "shield"
+        case .connecting, .disconnecting: return "shield.lefthalf.filled"
+        case .on: return "checkmark.shield.fill"
+        case .dropped, .noResponse: return "exclamationmark.shield.fill"
+        case .failed: return "xmark.shield.fill"
+        case .external: return "network.badge.shield.half.filled"
         }
     }
 
-    static func animates(_ state: TunnelState?) -> Bool {
-        state == .connecting || state == .disconnecting
+    /// nil: şablon (sistem rengi).
+    static func color(for kind: StatusIconKind) -> NSColor? {
+        switch kind {
+        case .on, .external: return .systemGreen
+        case .dropped, .noResponse: return .systemOrange
+        case .failed: return .systemRed
+        case .off, .noProfile, .connecting, .disconnecting: return nil
+        }
+    }
+
+    static func animates(_ kind: StatusIconKind) -> Bool {
+        kind == .connecting || kind == .disconnecting
     }
 }
 
@@ -65,7 +72,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     private var cancellables = Set<AnyCancellable>()
     private var animationTimer: Timer?
     private var animationFrame = 0
-    private var lastShownState: TunnelState??
+    private var lastShownKind: StatusIconKind?
     private var lastShownLabel: String?
     private var lastPopoverClose = Date.distantPast
 
@@ -113,14 +120,13 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     /// Durum ya da etiket değişince düğme görselini günceller; aynıysa dokunmaz.
     func refresh(force: Bool = false) {
         guard let button = statusItem.button else { return }
-        let state = model.status.state
+        let kind = model.iconKind
         let label = model.summary
-        let stateKey: TunnelState? = model.status.state == .off && model.entries.isEmpty ? nil : state
-        if force || lastShownState == nil || lastShownState! != stateKey {
-            lastShownState = .some(stateKey)
+        if force || lastShownKind != kind {
+            lastShownKind = kind
             animationFrame = 0
-            apply(image: StatusIcon.image(for: stateKey, frame: 0, accessibilityLabel: label), to: button)
-            updateAnimation(for: stateKey)
+            apply(image: StatusIcon.image(for: kind, frame: 0, accessibilityLabel: label), to: button)
+            updateAnimation(for: kind)
         }
         if force || lastShownLabel != label {
             lastShownLabel = label
@@ -137,16 +143,15 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     }
 
     /// Açılıyor/kapanıyor sırasında simge hafifçe yanıp söner; Hareketi Azalt açıksa sabit kalır.
-    private func updateAnimation(for state: TunnelState?) {
+    private func updateAnimation(for kind: StatusIconKind) {
         animationTimer?.invalidate()
         animationTimer = nil
-        guard StatusIcon.animates(state), !reduceMotion else { return }
+        guard StatusIcon.animates(kind), !reduceMotion else { return }
         animationTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let button = self.statusItem.button else { return }
                 self.animationFrame = 1 - self.animationFrame
-                let state = self.model.status.state
-                self.apply(image: StatusIcon.image(for: state, frame: self.animationFrame, accessibilityLabel: self.model.summary), to: button)
+                self.apply(image: StatusIcon.image(for: self.model.iconKind, frame: self.animationFrame, accessibilityLabel: self.model.summary), to: button)
             }
         }
     }
@@ -194,6 +199,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         lastPopoverClose = Date()
         popover.contentViewController = nil
         model.pendingTrust = false
+        model.pendingForceClose = false
         model.pendingSwitch = nil
         onVisibilityChange?(false)
     }

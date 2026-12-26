@@ -1,6 +1,6 @@
 # GateGlance: analiz ve plan
 
-Tarih: 26.12.2026. Durum: onaylandı. 1a tamam, 1b onay bekliyor.
+Tarih: 26.12.2026. Durum: onaylandı. 1a tamam, 1b yazıldı ve test edildi (onay bekliyor), 1c ve sonrası yapılmadı.
 
 İşaretler: **[Ö]** bu Mac'te ölçüldü. **[B]** belgeden veya kaynak koddan okundu. **[T]** tahmin, ilgili aşamada denenecek.
 
@@ -77,9 +77,20 @@ Developer ID anahtarı kullanıcının Anahtarlığında durur. 1a derlemesi ter
 
 Yeni sürüm tanıtılırken yardımcı ekip kimliğini de arar ve kayıtlıdan düşük derleme numarasını reddeder.
 
+Kullanıcının izniyle, gerçek Developer ID ile imzalanmış istemciler süreçler arası XPC üzerinden denendi (geçici kullanıcı servisi, deneme sonunda kaldırıldı) [Ö]:
+
+| İstemci | Yalnız ekip + kimlik şartı | `cdhash` sabit | Sürüm tanıtma hizmeti |
+|---|---|---|---|
+| Kayıtlı uygulama | Kabul | Kabul | Sistem onayı ister |
+| Aynı imzalı sahte uygulama | **Kabul** | Ret | Sistem onayı ister |
+| Aynı imzalı eski sürüm | **Kabul** | Ret | Ret (düşük derleme) |
+| Ad-hoc sahte uygulama | Ret | Ret | Ret |
+
+Aynı imzalı sahte uygulama sistem onay penceresini açtırabilir. Kullanıcı kendi başlatmadığı bir pencereyi onaylamamalıdır.
+
 ### Hassas işlemlerin onayı yardımcıda denetlenir
 
-Onay yalnız uygulamada sorulsaydı, uygulamanın yerine geçen bir istemci onu atlardı. Bu yüzden onayı macOS yetkilendirme hizmeti (Authorization Services) verir, yardımcı da işlemi yapmadan önce bu yetkiyi kendisi doğrular [B, 1c'de denenecek]. Yetki kısa ömürlüdür ve başka işleme devredilmez. Kapsamı: yeni uygulama sürümünü tanıtma, sunucuyu Şifresiz yapma, kapalı erişimi açma, kayıtlı SSH şifresini gösterme, güvenilen sertifikayı değiştirme.
+Onay yalnız uygulamada sorulsaydı, uygulamanın yerine geçen bir istemci onu atlardı. Bu yüzden onay penceresini yardımcının isteğiyle macOS (Authorization Services) gösterir, sonucu yardımcı doğrular [B, gerçek pencere kurulumdan sonra denenecek]. Yetki kısa ömürlüdür ve başka işleme devredilmez. Kapsamı: yeni uygulama sürümünü tanıtma, sunucuyu Şifresiz yapma, kapalı erişimi açma, kayıtlı SSH şifresini gösterme, güvenilen sertifikayı değiştirme.
 
 Kalan sınır: kullanıcı kendi başlatmadığı bir onay penceresini kabul ederse korumalar aşılır. Pencere metni hangi işlemin onaylandığını yazar.
 
@@ -105,7 +116,7 @@ Tek kullanımlık kod (OTP) isteyen sunucular ilk sürümde desteklenmez; istem 
 | Oturum Anahtarlığı (dosya tabanlı) | Elendi. İzin uygulamanın imzasına bağlı; ad-hoc imza her derlemede değiştiği için yeniden izin sorar [T]. Verilen "Her Zaman İzin Ver" onayı başka süreçlere kapı açabilir. |
 | Veri koruma Anahtarlığı | Elendi. Ad-hoc imzaya `keychain-access-groups` yetkisi eklenince uygulama açılmıyor, sistem süreci öldürüyor [Ö]. |
 
-Kasa `/Library/Application Support/GateGlance/` altında, 0600 root. İçerik AES-GCM ile şifrelenir, anahtarı Secure Enclave ile sarılır. Secure Enclave ad-hoc imzalı uygulamada, kullanıcı oturumunda çalıştı [Ö]. Root yardımcı içinde çalışması [T]; çalışmazsa anahtar root'a ait 0600 dosyada durur.
+Kasa `/Library/Application Support/GateGlance/` altında, 0600 root. İçerik AES-GCM ile şifrelenir, anahtarı Secure Enclave ile sarılır. Secure Enclave ad-hoc imzalı uygulamada, kullanıcı oturumunda çalıştı [Ö]; 1b'deki anahtar sarma testi de bu Mac'te kullanıcı oturumunda geçti [Ö]. Root yardımcı içinde çalışması [T] (1c'de denenecek); çalışmazsa anahtar root'a ait 0600 dosyada durur.
 
 Şifreleme, diskten veya yedekten kopyalanan kasayı işe yaramaz hale getirir. Aynı hesaptaki süreçlere karşı korumayı dosya sahipliği ve çağıran denetimi sağlar. Mac değişirse kasa taşınamaz, bilgiler yeniden girilir.
 
@@ -190,7 +201,7 @@ Varsayılan karşı taraf: kullanıcıyla aynı Mac hesabında çalışan, termi
 - VPN şifresini okumayı. Kasa root'a ait, yardımcıda şifreyi döndüren çağrı yok.
 - Şifresiz sunucunun şifresini veya özel anahtarını terminalden istemeyi. Terminal açık bağlantıyı kullanır, sırrı görmez.
 - Şifreli sunucuya `ssh sunucu1` ile şifresiz girmeyi.
-- Yardımcıya başka bir programdan komut vermeyi. Aynı Developer ID ile imzalanmış sahte uygulama ve geri konan eski sürüm de buna dahildir. Bu madde 1b ve 1c testleri geçene kadar hedeftir; geçmezse "engellemez" listesine taşınır.
+- Yardımcıya başka bir programdan komut vermeyi. Aynı Developer ID ile imzalanmış sahte uygulama ve geri konan eski sürüm de buna dahildir. Denendi (bölüm 2) [Ö].
 - Yardımcı üzerinden root yetkisi almayı.
 - Diskten veya yedekten kopyalanan kasayı başka makinede açmayı.
 
@@ -219,7 +230,7 @@ Durumlar: Kapalı, Açılıyor, Açık, Kapanıyor, Koptu, Hata, Dışarıdan a�
 | Uyku-uyanma, ağ değişimi | Süreç ve `ppp` arayüzü denetlenir. Kopmuşsa "Koptu": simge turuncu olur ve macOS bildirimi gelir. Kendiliğinden yeniden bağlanmaz. |
 | Tünel sessizce ölür | `openfortivpn`, `pppd`'yi canlılık denetimi olmadan başlatıyor [B]. Profile isteğe bağlı "denetim adresi" (adres:port) eklenir; yanıt yoksa simge turuncu olur. |
 | Uygulama çöker veya kapanır | VPN açık kalır, uygulama açılınca durumu yardımcıdan alır. |
-| Yardımcı çöker | launchd yeniden başlatır. Tünel sürer, yardımcı süreci kayıtlı numara ve başlangıç zamanıyla yeniden sahiplenir [T]. |
+| Yardımcı çöker | launchd yeniden başlatır. Tünel sürer, yardımcı süreci kayıtlı numara ve başlangıç zamanıyla yeniden sahiplenir. Sahiplenme, aynı süreçte denetleyici yeniden kurularak sahte süreçle denendi [Ö]; launchd yeniden başlatması 1c'de denenecek [T]. |
 | Kapatma | Yalnız kendi başlattığı sürece SIGTERM. `openfortivpn` rotaları geri alır [B]. 10 saniyede kapanmazsa uyarı çıkar; zorla kapatma rota temizliğini atlattığı için ayrıca sorulur. |
 | Terminalden bir betikle açılmış VPN | Root süreci olduğu halde ad ve yoluyla tanınıyor [Ö]. "Dışarıdan açık" gösterilir. Uygulama onu kapatmaz ve ikinci bağlantı açmaz. |
 
@@ -280,7 +291,7 @@ Her aşama sonunda durulur ve onay beklenir.
 | Aşama | İş | Test |
 |---|---|---|
 | 1a | Uygulama iskeleti, simge, panel, profil penceresi, sahte yardımcı | Durum makinesi birim testleri, açık/koyu ekran görüntüleri |
-| 1b | Yardımcı, kasa, XPC, girdi denetimi, sahte `openfortivpn` | Root'suz test kipinde: doğru/yanlış şifre, sertifika değişimi, kopma, geç kapanma. Zararlı girdiler (satır sonu, `-` ile başlayan, `pppd-plugin`). Gerçek `openfortivpn` günlük satırlarıyla çözümleyici karşılaştırması (sertifika ve doğrulama kodu satırları 1a'da tahmine dayanıyor). Derleme numarası her sürümde artar. İstemci reddi: ad-hoc sahte, düşük derleme numarası ve aynı kimlikle imzalanmış sahte istemci. Sonuncusu gerçek imza kullanır, önce kullanıcıya sorulur. Test şifresinin `ps`, ortam, günlük ve dosyalarda aranması. |
+| 1b | Yardımcı, kasa, XPC, girdi denetimi, sahte `openfortivpn` | Root'suz test kipinde: doğru/yanlış şifre, sertifika değişimi, kopma, geç kapanma. Zararlı girdiler (satır sonu, `-` ile başlayan, `pppd-plugin`). Gerçek `openfortivpn` günlük satırlarıyla çözümleyici karşılaştırması (sertifika ve doğrulama kodu satırları 1a'da tahmine dayanıyordu; 1b'de openfortivpn 1.24.2 kaynağından okunan biçimlerle karşılaştırıldı [B]. Gerçek bir sunucuyla denenmedi). Derleme numarası her sürümde artar. İstemci reddi: ad-hoc sahte, düşük derleme numarası ve aynı kimlikle imzalanmış sahte istemci. Sonuncusu gerçek imza kullanır, önce kullanıcıya sorulur. Test şifresinin `ps`, ortam, günlük ve dosyalarda aranması. |
 | 1c | Kurulum/kaldırma betikleri, sistem onayı | Kullanıcı inceler ve `sudo` ile çalıştırır. Dosya sahipliği, Secure Enclave, onaysız hassas işlem çağrısının reddi, yeni sürüm tanıtma, çökme sonrası sahiplenme, kaldırınca iz kalmaması. VPN açılmaz. |
 | 1d | Gerçek VPN denemesi | Yalnız kullanıcı onayıyla ve VPN'e bağlı iş yokken. Aç, kapat, uyku-uyanma, ağ değişimi; rota ve DNS'in eski haline dönmesi. |
 | 2a | `gg-ssh`, sunucu penceresi, kipler | Yerel şifreli ve anahtarlı test sunucuları, ayrı `-F` ayarıyla. `ssh`, `scp`, `rsync`, `git`, `BatchMode`, paralel oturum, erişim kapatma. Kötü niyetli adlar: `$(...)`, ters tırnak, `;`, boşluk, `*`, `../`, `-` ile başlayan. `~/.ssh` dosyalarına dokunulmaz. |
