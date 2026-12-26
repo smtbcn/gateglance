@@ -2,7 +2,7 @@ import AppKit
 import GateGlanceCore
 import SwiftUI
 
-/// `--snapshot` için SSH tarafının durumları: sunucu grubu, sunucu penceresi, terminal bağlantısı ayarı ve sürüm onayı.
+/// `--snapshot` için SSH tarafının durumları: sunucu listesi ve ayrıntıları, sunucu formu, terminal bağlantısı ayarı, sürüm onayı ve soru kartları.
 /// Hepsi yerel taklitlerle çizilir; gerçek hizmete, `~/.ssh` dosyalarına ve ağa dokunulmaz.
 extension SnapshotMode {
     /// Gerçek (taklit olmayan) hizmet görünümünü çizmek için: hiçbir şey yapmaz.
@@ -88,7 +88,8 @@ extension SnapshotMode {
             ("ayarlar-baglayici-hata", sshModel([], connector: .notInstalled, connectorError: SSHPresentation.failureText(SSHConnectorSample.failure, action: .installConnector)), .notInstalled, "Kurulu değil"),
         ]
         for (name, ssh, expected, title) in settingsCases {
-            write(SettingsView(settings: settings, loginItem: loginItem, model: vpn, ssh: ssh).background(background), appearance: appearance, to: out(name))
+            write(SnapshotMode.panelView(vpn: vpn, ssh: ssh, settings: settings, loginItem: loginItem) { $0.showSettings() }.background(background),
+                  appearance: appearance, to: out(name))
             let shown = SSHPresentation.connectorText(ssh.connector).title
             if ssh.connector != expected || shown != title {
                 failures.append("\(name)-\(suffix): model durumu \(String(describing: ssh.connector)), görünen başlık “\(shown)”; beklenen \(String(describing: expected)), “\(title)”")
@@ -135,7 +136,7 @@ extension SnapshotMode {
         let withNotices = [samples[0], samples[1], entry("onay-bekleyen", mode: .passwordless, password: true)]
 
         func panel(_ name: String, vpn: VPNModel? = nil, ssh: SSHModel) {
-            write(PanelView(model: vpn ?? off, ssh: ssh, actions: PanelActions()).background(background), appearance: appearance, to: out("panel-\(name)"))
+            write(SnapshotMode.panelView(vpn: vpn ?? off, ssh: ssh).background(background), appearance: appearance, to: out("panel-\(name)"))
         }
 
         panel("sunucu-grubu", ssh: sshModel(samples))
@@ -177,6 +178,41 @@ extension SnapshotMode {
         )
         let withVPN = [entry("ofis-icinde", mode: .passwordless, password: true, vpn: officeID), entry("ofis-sifreli", vpn: officeID), samples[1]]
         panel("sunucu-vpn-bagli", vpn: connected, ssh: sshModel(withVPN))
+
+        // Sunucu ayrıntısı: Şifresiz bağlı, Şifreli (açıklama), VPN kapalı, deneme sonucu, erişim kapalı.
+        func detail(_ name: String, vpn: VPNModel? = nil, ssh: SSHModel, server index: Int) {
+            let model = vpn ?? off
+            let view = SnapshotMode.panelView(vpn: model, ssh: ssh) { $0.select(.server(ssh.entries[index].id)) }
+            write(view.background(background), appearance: appearance, to: out("sunucu-ayrinti-\(name)"))
+        }
+        detail("sifresiz", ssh: sshModel(samples), server: 0)
+        detail("sifreli", ssh: sshModel(samples), server: 1)
+        detail("vpn-kapali", ssh: sshModel(withVPN), server: 0)
+        detail("vpn-bagli", vpn: connected, ssh: sshModel(withVPN), server: 0)
+        detail("erisim-kapali", ssh: sshModel(closed), server: 0)
+        detail("giris-hatasi", ssh: sshModel(mixed, states: [mixed[2].id: .failed(.wrongCredentials)]), server: 2)
+        detail("deneme-sonucu", ssh: sshModel(samples, tryResults: [samples[0].id: .working]), server: 0)
+        detail("deneme-hatasi", ssh: sshModel(samples, tryResults: [samples[0].id: .failed(SSHSessionFailure.wrongCredentials.message)]), server: 0)
+        detail("satir-hatasi", ssh: sshModel(
+            withNotices, rowNotices: [samples[1].id: SSHPresentation.failureText(SSHServiceError.authorizationRequired, action: .setMode)]
+        ), server: 1)
+
+        // Soru kartları: kaydedilmemiş form (kapatma ve geçiş), silme onayı.
+        func question(_ name: String, vpn: VPNModel? = nil, ssh: SSHModel, _ configure: @escaping (PanelNavigator) -> Void) {
+            write(SnapshotMode.panelView(vpn: vpn ?? off, ssh: ssh, configure: configure).background(background), appearance: appearance, to: out("panel-soru-\(name)"))
+        }
+        question("kaydedilmemis-kapat", ssh: sshModel(samples)) { navigator in
+            navigator.showProfileEditor(for: nil)
+            navigator.profileEditor?.draft.name = "Yeni VPN"
+            navigator.requestClose()
+        }
+        question("kaydedilmemis-gec", ssh: sshModel(samples)) { navigator in
+            navigator.showServerEditor(for: samples[0].id)
+            navigator.serverEditor?.form.host = "baska.example.com"
+            navigator.select(.server(samples[1].id))
+        }
+        question("sunucu-sil", ssh: sshModel(samples)) { $0.askDeleteServer(samples[1].id) }
+        question("vpn-sil", ssh: sshModel(samples)) { $0.askDeleteProfile(profiles[0].id) }
     }
 
     // MARK: Sürüm onayı
@@ -190,7 +226,7 @@ extension SnapshotMode {
                 helperInstalled: installed, registrar: registrar, registration: registration
             )
             model.notice = notice
-            write(PanelView(model: model, ssh: ssh, actions: PanelActions()).background(background), appearance: appearance, to: out("panel-\(name)"))
+            write(SnapshotMode.panelView(vpn: model, ssh: ssh).background(background), appearance: appearance, to: out("panel-\(name)"))
         }
         // Yardımcı kurulu ama bağlantı kurulamıyor: reddedilen sürüm ile çalışmayan yardımcı ayırt edilemez.
         card("surum-onayi", entries: [], status: .failed(.helperMissing), notice: .service(.helperUnavailable))
@@ -207,15 +243,19 @@ extension SnapshotMode {
 
     private static func writeEditors(profiles: [ProfileEntry], appearance: NSAppearance, background: Color, out: (String) -> URL) {
         let samples = PreviewSSHSamples.entries()
-        let ssh = sshModel(samples)
-        let choices = profiles.map { SSHEditorModel.VPNChoice(id: $0.id, name: $0.profile.name) }
 
         func editor(_ name: String, entry: SSHServerEntry?, _ configure: (SSHEditorModel) -> Void = { _ in }) {
-            let model = SSHEditorModel(ssh: ssh, entry: entry, vpnProfiles: choices)
-            // Yeni sunucuda pencere seçim adımıyla açılır; form görüntüleri doğrudan forma geçer.
-            if entry == nil { model.startManually() }
-            configure(model)
-            write(ServerEditorView(model: model, ssh: ssh, maxContentHeight: nil).background(background), appearance: appearance, to: out("sunucu-\(name)"))
+            // Düzenlenen sunucu listede olmalı (gezgin formu kayıttan kurar).
+            let ssh = sshModel(entry.map { e in samples.contains { $0.id == e.id } ? samples : samples + [e] } ?? samples)
+            let vpn = VPNModel(service: FakeVPNService(scenario: .success, timings: .zero), entries: profiles, status: .off)
+            let view = SnapshotMode.panelView(vpn: vpn, ssh: ssh) { navigator in
+                navigator.showServerEditor(for: entry?.id)
+                guard let model = navigator.serverEditor else { return }
+                // Yeni sunucuda form seçim adımıyla açılır; form görüntüleri doğrudan forma geçer.
+                if entry == nil { model.startManually() }
+                configure(model)
+            }
+            write(view.background(background), appearance: appearance, to: out("sunucu-\(name)"))
         }
         func filled(_ model: SSHEditorModel) {
             model.form = SSHFormDraft(alias: "sunucu3", host: "sunucu3.example.com", port: "22", username: "deneme")
@@ -290,18 +330,4 @@ extension SnapshotMode {
 enum SSHConnectorSample {
     struct Failure: Error {}
     static let failure = Failure()
-}
-
-extension SnapshotMode {
-    /// Gerçek pencerede form uzunsa kayar: sınırlı yükseklikte `fittingSize` sınıra eşit olmalı, düğmeler dahil.
-    static func verifyEditorSizing() {
-        let samples = PreviewSSHSamples.entries()
-        let model = SSHEditorModel(ssh: sshModel(samples), entry: samples[0])
-        for limit in [CGFloat(400), 600, 2000] {
-            let controller = NSHostingController(rootView: ServerEditorView(model: model, ssh: sshModel(samples), maxContentHeight: limit))
-            controller.sizingOptions = [.preferredContentSize]
-            let size = controller.view.fittingSize
-            print("Sunucu penceresi: sınır=\(Int(limit)) boyut=\(Int(size.width))x\(Int(size.height))")
-        }
-    }
 }

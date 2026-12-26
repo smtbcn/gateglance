@@ -300,9 +300,9 @@ Yardımcı çağrıları: `liste`, `vpnKaydet`, `vpnSil`, `vpnAç(id)`, `vpnKapa
 ## 9. Ekranlar
 
 1. **Menü çubuğu simgesi.** Tünel kemeri; rengi sistem verir, durum şekille ayrılır. Kapalı: boş kemer. Açılıyor: raflar dolar. Açık: dolu kemer, ışık yanık. Koptu: ünlem. Yanıt yok: üç nokta. Hata: çarpı. Dışarıdan açık: dolu kemerde ok. Sol ya da sağ tık paneli açar/kapatır; VPN yalnız paneldeki anahtarla açılıp kapanır.
-2. **Panel** (330 pt, MacGlance görünümü). Üstte VPN profilleri ve anahtarları, altında SSH sunucuları: ad, kip rozeti, erişim anahtarı. En altta Ayarlar ve Çıkış.
-3. **VPN profili penceresi.** Ad, adres, port, kullanıcı, şifre, parmak izi, denetim adresi.
-4. **Sunucu penceresi.** Kısa ad, adres, port, kullanıcı, kip, şifre, anahtar yükleme, varsa "Anahtarla atlanabilir" uyarısı.
+2. **Panel** (tek geniş pencere, 760x520 pt). Solda VPN profilleri ve SSH sunucuları listesi (ad, durum, anahtar), en altta Ayarlar ve Çıkış; sağda seçilen öğenin ayrıntısı.
+3. **VPN profili formu (panelin sağ sütunu).** Ad, adres, port, kullanıcı, şifre, parmak izi, denetim adresi.
+4. **Sunucu formu (panelin sağ sütunu).** Kısa ad, adres, port, kullanıcı, kip, şifre, anahtar yükleme, varsa "Anahtarla atlanabilir" uyarısı.
 5. **Kurulum.** Yardımcı durumu, çalıştırılacak `sudo` komutu, `ssh` bağlantısını ekle/kaldır, oturum açılınca başlat.
 
 ## 10. Geçiş ve geri dönüş

@@ -5,105 +5,199 @@ struct PanelActions {
     var editProfile: (UUID?) -> Void = { _ in }
     /// nil: yeni sunucu (Yapıştır / Bu Mac'ten al / Elle seçimi açılır).
     var editServer: (UUID?) -> Void = { _ in }
-    /// "Bu Mac'ten al": ssh ayarındaki sunucuları içe aktarma penceresi.
+    /// "Bu Mac'ten al": ssh ayarındaki sunucuları içe aktarma ekranı.
     var importServers: () -> Void = {}
-    /// Sunucu satırındaki "Bağlantıyı dene"; sonuç satırda görünür.
+    /// Sunucudaki "Bağlantıyı dene"; sonuç satırda ve ayrıntıda görünür.
     var testServer: (UUID) -> Void = { _ in }
     var openSettings: () -> Void = {}
     var quit: () -> Void = {}
 }
 
-/// Menü çubuğu simgesine tıklayınca açılan panel (360 pt): dolu renkli durum kartı, diğer VPN'ler, sunucular, alt satır.
-/// Hiç profil ve sunucu yoksa tek ilk açılış ekranı: "VPN ekle" ve "Sunucu ekle".
-struct PanelView: View {
-    @ObservedObject var model: VPNModel
+/// Menü simgesinin açtığı tek geniş panel (760x520): solda VPN ve sunucu listesi (280 pt), sağda seçilen öğenin ayrıntısı
+/// ya da form. Soru kartı (kaydedilmemiş değişiklik, silme onayı) panelin içinde, tüm içeriğin üstünde açılır.
+struct PanelRootView: View {
+    @ObservedObject var navigator: PanelNavigator
+    @ObservedObject var vpn: VPNModel
     @ObservedObject var ssh: SSHModel
-    var actions: PanelActions
+    let settings: Settings
+    let loginItem: LoginItem
+
+    init(navigator: PanelNavigator, settings: Settings, loginItem: LoginItem) {
+        self.navigator = navigator
+        self.vpn = navigator.vpn
+        self.ssh = navigator.ssh
+        self.settings = settings
+        self.loginItem = loginItem
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if isFirstRun {
-                FirstRunView(actions: actions)
-                    .padding(Space.l)
-            } else {
-                VStack(alignment: .leading, spacing: Space.l) {
-                    StatusCard(model: model, actions: actions)
-                    otherProfiles
-                    servers
-                }
-                .padding(Space.m)
+        let shape = RoundedRectangle(cornerRadius: Radius.xl, style: .continuous)
+        ZStack {
+            HStack(spacing: 0) {
+                PanelSidebar(navigator: navigator, vpn: vpn, ssh: ssh)
+                Rectangle()
+                    .fill(Color.hairline)
+                    .frame(width: 1)
+                    .accessibilityHidden(true)
+                PanelDetailPane(navigator: navigator, vpn: vpn, ssh: ssh, settings: settings, loginItem: loginItem)
             }
-            RowDivider(inset: 0)
-            footer
-                .padding(.horizontal, Space.l)
-                .padding(.vertical, Space.s)
+            // Soru açıkken alttaki içerik devre dışıdır (kısayolları da çalışmaz) ve erişilebilirlikten gizlidir.
+            .disabled(navigator.question != nil)
+            .accessibilityHidden(navigator.question != nil)
+            if let question = navigator.question {
+                PanelQuestionCard(navigator: navigator, question: question)
+            }
         }
-        .frame(width: Metrics.panelWidth)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .coordinateSpace(name: AutomationFrames.rootSpace)
-        // Sistemin kalın odak halkası kapalı; denetimler ince halkayı yalnız klavye gezintisinde çizer.
+        // Sistemin kalın odak halkası kapalı; denetimler ince zemin tonunu yalnız klavye gezintisinde çizer.
         .focusEffectDisabled()
         .foregroundStyle(Color.textPrimary)
         .background(Color.canvas)
-        // Panel penceresi boyunu anında alır (NSPopover); içerik boyu canlandırılırsa pencere ile içerik birbirini tutmaz
-        // ve panel titrer. Bu yüzden düzen değişimleri canlandırılmaz; renk ve basma animasyonları kendi yerinde
-        // (`animation(_:body:)` ve değere bağlı) açıktır.
-        .transaction { $0.animation = nil }
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Color.hairline, lineWidth: 1))
+    }
+}
+
+/// Sağ sütun: üstte sabit başlık çubuğu, altında seçilen ekran.
+struct PanelDetailPane: View {
+    @ObservedObject var navigator: PanelNavigator
+    @ObservedObject var vpn: VPNModel
+    @ObservedObject var ssh: SSHModel
+    let settings: Settings
+    let loginItem: LoginItem
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PanelHeaderBar(title: navigator.title, back: navigator.showsBack ? { navigator.back() } : nil)
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch navigator.route {
+        case .empty:
+            emptyContent
+        case .vpn(let id):
+            VPNDetailView(navigator: navigator, vpn: vpn, id: id)
+        case .server(let id):
+            ServerDetailView(navigator: navigator, vpn: vpn, ssh: ssh, id: id)
+        case .profileEditor:
+            // Model değişince (yeni form) alanların `@State`i de yenilensin diye kimlik modelden gelir.
+            if let model = navigator.profileEditor { ProfileEditorView(model: model).id(ObjectIdentifier(model)) }
+        case .serverEditor:
+            if let model = navigator.serverEditor { ServerEditorView(model: model, ssh: ssh).id(ObjectIdentifier(model)) }
+        case .importer:
+            if let model = navigator.importer { ServerImportView(model: model, ssh: ssh).id(ObjectIdentifier(model)) }
+        case .settings:
+            SettingsView(settings: settings, loginItem: loginItem, model: vpn, ssh: ssh)
+        }
     }
 
     /// Hiç VPN ve sunucu yok, gösterilecek sorun da yok.
     private var isFirstRun: Bool {
-        model.entries.isEmpty && ssh.entries.isEmpty && ssh.loadError == nil && ssh.sessionError == nil
-            && model.notice == nil && model.displayStatus.state == .off
+        vpn.entries.isEmpty && ssh.entries.isEmpty && ssh.loadError == nil && ssh.sessionError == nil
+            && vpn.notice == nil && vpn.displayStatus.state == .off
     }
 
-    // MARK: Diğer VPN'ler
-
     @ViewBuilder
-    private var otherProfiles: some View {
-        // Dışarıdan açılan VPN'de kart bir profili göstermez; hepsi listede kalır.
-        let others = model.displayStatus.state == .external
-            ? model.entries
-            : model.entries.filter { $0.id != model.cardEntry?.id }
-        if !model.entries.isEmpty {
-            if others.isEmpty {
-                AddRowButton(title: "VPN ekle", systemImage: "plus", label: "VPN profili ekle") { actions.editProfile(nil) }
-            } else {
-                PanelGroup(title: "Diğer VPN'ler", addLabel: "VPN profili ekle", onAdd: { actions.editProfile(nil) }) {
-                    ForEach(Array(others.enumerated()), id: \.element.id) { index, entry in
-                        if index > 0 { RowDivider(inset: 50) }
-                        ProfileRow(model: model, entry: entry, edit: { actions.editProfile(entry.id) })
-                    }
+    private var emptyContent: some View {
+        if isFirstRun {
+            VStack {
+                Spacer(minLength: 0)
+                FirstRunView(actions: navigator.actions)
+                    .padding(Space.xl)
+                Spacer(minLength: 0)
+            }
+        } else {
+            // Profil yok ama bildirim (ör. yardımcıya ulaşılamadı) var: kart anlatır ve eylemini sunar.
+            ScrollView {
+                StatusCard(model: vpn, actions: navigator.actions)
+                    .padding(Space.xl)
+            }
+        }
+    }
+}
+
+/// Sağ sütunun üstündeki başlık çubuğu: alt ekranlarda solda "Geri", ayrıntıda yalnız başlık.
+struct PanelHeaderBar: View {
+    let title: String
+    var back: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: Space.s) {
+            if let back {
+                Button(action: back) { Label("Geri", systemImage: "chevron.left").labelStyle(.titleAndIcon) }
+                    .buttonStyle(.ghostAction)
+                    .help("Geri")
+                    .accessibilityLabel("Geri")
+            }
+            Text(title)
+                .font(.headline15)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Space.l)
+        .frame(height: Metrics.headerHeight)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .bottom) { RowDivider(inset: 0) }
+    }
+}
+
+/// Soru kartı: karartmalı zeminin ortasında. Vurgulu düğme ve Return güvenli seçenektir; Esc de onu seçer
+/// (pencere Esc'i yakalar ve soruyu iptal eder).
+struct PanelQuestionCard: View {
+    @ObservedObject var navigator: PanelNavigator
+    let question: PanelQuestion
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.42)
+                .contentShape(Rectangle())
+                .onTapGesture {}
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Space.m) {
+                Text(question.title)
+                    .font(.headline15)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                Text(question.message)
+                    .font(.body13)
+                    .foregroundStyle(Color.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let error = navigator.questionError {
+                    NoticeBox(kind: .error, text: error)
+                }
+                HStack(spacing: Space.s) {
+                    Spacer(minLength: 0)
+                    confirmButton
+                    PrimaryButton(title: question.cancelTitle) { navigator.dismissQuestion() }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(navigator.questionBusy)
                 }
             }
+            .padding(Space.l)
+            .frame(width: 380)
+            .background(RoundedRectangle(cornerRadius: Radius.l, style: .continuous).fill(Color.surface))
+            .overlay(RoundedRectangle(cornerRadius: Radius.l, style: .continuous).strokeBorder(Color.controlBorder, lineWidth: 1))
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isModal)
         }
     }
-
-    // MARK: Sunucular
 
     @ViewBuilder
-    private var servers: some View {
-        if ssh.entries.isEmpty, ssh.loadError == nil, ssh.sessionError == nil {
-            ServerCallToAction(add: { actions.editServer(nil) })
+    private var confirmButton: some View {
+        let title = navigator.questionBusy ? "Uygulanıyor…" : question.confirmTitle
+        if question.isDestructive {
+            DestructiveButton(title: title) { Task { await navigator.confirmQuestion() } }
+                .disabled(navigator.questionBusy)
         } else {
-            PanelGroup(title: "Sunucular", addLabel: "Sunucu ekle", onAdd: { actions.editServer(nil) }) {
-                ServerGroupContent(ssh: ssh, vpn: model, actions: actions)
-            }
-        }
-    }
-
-    // MARK: Alt satır
-
-    private var footer: some View {
-        HStack(spacing: Space.s) {
-            Text("GateGlance \(AppInfo.version)")
-                .font(.caption12)
-                .foregroundStyle(Color.secondaryText)
-            if model.isSimulated || ssh.isSimulated { SimulatedBadge() }
-            Spacer(minLength: Space.s)
-            IconButton(systemName: "gearshape", label: "Ayarlar", help: "Ayarlar (⌘,)", action: actions.openSettings)
-                .keyboardShortcut(",")
-            IconButton(systemName: "power", label: "GateGlance'ten çık", help: "Çık (⌘Q)", action: actions.quit)
-                .keyboardShortcut("q")
+            SecondaryButton(title: title) { Task { await navigator.confirmQuestion() } }
+                .disabled(navigator.questionBusy)
         }
     }
 }
@@ -146,60 +240,6 @@ struct FirstRunView: View {
     }
 }
 
-/// Sunucu yokken: kısa başlık, tek cümle, belirgin "Sunucu ekle".
-struct ServerCallToAction: View {
-    var add: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Space.m) {
-            HStack(alignment: .top, spacing: Space.m) {
-                RoundedRectangle(cornerRadius: Radius.m, style: .continuous)
-                    .fill(Color.primary.opacity(0.07))
-                    .frame(width: 36, height: 36)
-                    .overlay(Image(systemName: "terminal").font(.system(size: 16, weight: .semibold)))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Sunucularına şifre yazmadan gir")
-                        .font(.headline15)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.isHeader)
-                    Text("Bir kez kaydet, terminalde ssh ve kısa adı yaz.")
-                        .font(.caption12)
-                        .foregroundStyle(Color.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            PrimaryButton(title: "Sunucu ekle", systemImage: "plus", size: .large, fullWidth: true, action: add)
-        }
-        .padding(Space.m)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .groupSurface()
-        .accessibilityElement(children: .contain)
-    }
-}
-
-/// Tek satırlık ekleme düğmesi (boş liste yerine).
-struct AddRowButton: View {
-    let title: String
-    let systemImage: String
-    var label: String?
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: Space.s) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 12, weight: .bold))
-                    .accessibilityHidden(true)
-                Text(title)
-                Spacer(minLength: 0)
-            }
-        }
-        .buttonStyle(SecondaryButtonStyle(size: .large, fullWidth: true))
-        .accessibilityLabel(label ?? title)
-    }
-}
-
 /// Sahte hizmet kullanıldığı sürece alt satırda görünen küçük rozet.
 struct SimulatedBadge: View {
     var body: some View {
@@ -218,53 +258,5 @@ struct SimulatedBadge: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Deneme kipi")
         .accessibilityHint("Gerçek bağlantı kurulmaz")
-    }
-}
-
-/// Diğer profillerden biri: simge, ad, her zaman görünen "Düzenle" ve anahtar. Adres ve kullanıcı gösterilmez.
-struct ProfileRow: View {
-    @ObservedObject var model: VPNModel
-    let entry: ProfileEntry
-    var edit: () -> Void
-
-    private var switchDisabled: Bool {
-        model.status.state == .disconnecting || model.displayStatus.state == .external
-    }
-
-    var body: some View {
-        HStack(spacing: Space.s + 2) {
-            RoundedRectangle(cornerRadius: Radius.m, style: .continuous)
-                .fill(Color.primary.opacity(0.07))
-                .frame(width: 28, height: 28)
-                .overlay(Image(systemName: "shield").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.secondaryText))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(entry.profile.name)
-                    .font(.rowTitle)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if !entry.hasPassword {
-                    Text("Şifre kayıtlı değil")
-                        .font(.caption12)
-                        .foregroundStyle(Color.secondaryText)
-                        .lineLimit(1)
-                }
-            }
-            Spacer(minLength: Space.xs)
-            Button(action: edit) { Label("Düzenle", systemImage: "pencil") }
-                .buttonStyle(.ghostAction)
-                .fixedSize()
-                .help("Profili düzenle")
-                .accessibilityLabel("\(entry.profile.name) profilini düzenle")
-            PowerSwitch(label: "\(entry.profile.name) bağlantısı", isOn: false, size: .regular) {
-                model.setOn($0, for: entry.id)
-            }
-            .disabled(switchDisabled)
-            .padding(.trailing, -6)
-        }
-        .padding(.leading, Metrics.cardPadding)
-        .padding(.trailing, Metrics.cardPadding)
-        .frame(minHeight: Metrics.rowHeight + 4)
-        .accessibilityElement(children: .contain)
     }
 }

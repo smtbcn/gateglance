@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// "Bilgileri yapıştır" kutusu (sunucu ve VPN pencereleri). Metin tek hamlede yapışınca model ayrıştırır ve kutuyu boşaltır;
+/// "Bilgileri yapıştır" kutusu (sunucu formu). Metin tek hamlede yapışınca model ayrıştırır ve kutuyu boşaltır;
 /// elle yazılan metin Return ile işlenir. Pano kendiliğinden okunmaz; yapıştırmayı kullanıcı yapar.
 struct PasteBox: View {
     @Binding var text: String

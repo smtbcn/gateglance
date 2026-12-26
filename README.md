@@ -6,23 +6,51 @@ durumu simgenin şeklinden gösterir. Arayüz Türkçedir. Dış bağımlılık 
 
 ## Durum
 
-**İlk sürüm; gerçek VPN ve sunucuyla henüz denenmedi.** Kurulum adımları ve her adımın geri dönüşü:
-[docs/KURULUM.md](docs/KURULUM.md). Yardımcı kurulu değilken uygulama deneme kipinde açılır: ağa dokunmaz,
+İlk sürüm. Gerçek bir VPN ve üç sunucuyla, tek bir Mac'te denendi. Derlenmiş paket dağıtılmıyor; uygulamayı kaynaktan
+derleyip kurarsınız (aşağıda). Yardımcı kurulu değilken uygulama deneme kipinde açılır: ağa dokunmaz,
 diske profil ya da şifre yazmaz.
+
+## Kurulum
+
+macOS 14 ya da üstü ve [Homebrew](https://brew.sh) gerekir. Depo klasöründe:
+
+```sh
+xcode-select --install             # Xcode komut satırı araçları (Swift 5.9+); kuruluysa atlayın
+brew install openfortivpn          # 1.24.0 ya da üstü
+./build.sh                         # dist/GateGlance.app
+sudo ./scripts/yardimci-kur.sh     # uygulamayı /Applications'a, yardımcıyı sisteme kurar; önce özet gösterip sorar
+open /Applications/GateGlance.app
+```
+
+Güncellemek için VPN'i GateGlance'ten kapatın, uygulamadan çıkın ve son üç komutu yeniden çalıştırın. Kaldırmak için
+`sudo ./scripts/yardimci-kaldir.sh`. Her adımın açıklaması ve geri dönüşü: [docs/KURULUM.md](docs/KURULUM.md).
+
+**Apple imza kimliğiniz yoksa** `build.sh` paketi ad-hoc imzalar. Yardımcı bu paketle de çalışacak biçimde yazıldı, ama:
+
+- Yardımcı yalnız kurduğunuz derlemeyi tanır. Her yeni derlemeden sonra `sudo ./scripts/yardimci-kur.sh` yeniden
+  çalıştırılmalı; uygulamadaki "Sürümü onayla" bu imzayla çalışmaz.
+- Ad-hoc kurulum yalnız geçici klasörde çalışan kurulum testinde denendi. Gerçek kurulum denemesi Developer ID imzasıyla
+  yapıldı.
 
 ## Ne yapar
 
 - Menü çubuğu simgesi: kapalı, açılıyor, açık, kapanıyor, koptu, hata ve dışarıdan açık durumlarını
   şekille ayırır; rengi menü çubuğuna uyar. Hareketi Azalt açıksa simge hareket etmez. Uygulama simgesinin
   kaynağı `Resources/Icon/` altındadır; `Resources/Icon/build-icon.sh` ile `AppIcon.icns` yeniden üretilir.
-- Simgeye sol ya da sağ tık (Ctrl+tık, klavye ve VoiceOver dahil) paneli açar ya da kapatır.
-  VPN panelde profilin anahtarıyla açılıp kapanır.
-- Panel yukarıdan aşağıya şöyle kurulur:
-  - **Durum kartı:** 40 pt simge karesi (kalkan, durum renginde), durum başlığı ("Bağlı", "Bağlanıyor…",
-    "Bağlı değil", "Koptu", "Şifre kabul edilmedi" gibi), altında profil adı, sağda anahtar. Kartta etkin
-    profil görünür; yoksa son kullanılan (yalnız kimliği saklanır), o da yoksa ilk profil.
-  - **Süre, İndirilen, Yüklenen:** bağlıyken kartta üç sütun. Süre dakika çözünürlüğündedir (ilk dakika
-    "az önce"). Sayaçlar yalnız GateGlance'in kendi tünelinin ppp arayüzünden okunur (`sysctl` `IFMIB_IFDATA`,
+- Simgeye sol ya da sağ tık (Ctrl+tık, klavye ve VoiceOver dahil) paneli açar ya da kapatır. Panel tek geniş
+  penceredir (760x520 pt; küçük ekranda ekrana sığacak kadar küçülür), simgenin altında açılır. Yalnız Esc ve
+  simgeye tıklamayla kapanır; dışarı tıklamak, başka uygulamaya geçmek, dosya seçici ve yönetici onayı kapatmaz.
+  Açıkken uygulama Dock'ta ve Cmd+Tab'da görünür, kapanınca yalnız menü çubuğundadır. Yeniden açılınca son ekranda
+  devam eder.
+- Panelin solu (280 pt) liste, sağı seçilen öğenin ayrıntısı ya da formudur:
+  - **VPN ve Sunucular:** iki başlık, her birinin yanında + düğmesi. Satırda durum noktası, ad, tek satır durum
+    ve anahtar bulunur; anahtar satırdan bağımsız, tek tıkla hemen çalışır. Satıra tıklamak sağda ayrıntıyı açar.
+    Şifreli sunucuda başka bir şey yoksa "Terminalde girerken şifre sorar" yazar. Liste kayar, alt satır sabittir:
+    solda sürüm (ve varsa "Deneme kipi" rozeti), sağda Ayarlar (⌘,) ve Çık (⌘Q).
+  - **VPN ayrıntısı:** üstte durum kartı: zemini durumun rengini alan kartta kalkan simgesi, durum başlığı ("Bağlı",
+    "Bağlanıyor…", "Bağlı değil", "Koptu", "Şifre kabul edilmedi" gibi), profil adı ve "Düzenle", sağda anahtar.
+    Seçilen profil kartın gösterdiği profil değilse altında profilin kendi bloğu çıkar. En altta "Sil…".
+  - **Süre, İndirilen, Yüklenen:** bağlıyken kartta üç sütun. Süre saniye saniye ilerler. Sayaçlar yalnız GateGlance'in kendi tünelinin ppp arayüzünden okunur (`sysctl` `IFMIB_IFDATA`,
     64 bit, kök gerekmez; `getifaddrs` root olmayan süreçte 4 GB'ta başa sarar ve 1 KB'a yuvarlar) ve yalnız
     panel açıkken 2 saniyede bir yenilenir; panel kapalıyken ölçüm yapılmaz. Tek bir
     açık ppp arayüzü yoksa (hiç ya da birden çok) İndirilen ve Yüklenen sütunları gizlenir. Deneme kipinde
@@ -30,15 +58,16 @@ diske profil ya da şifre yazmaz.
   - **Sorun aynı kartta:** başlık durumu söyler, altında tek cümle, bir ana düğme ve "Gizle". Yardımcıya
     ulaşılamazsa ana düğme "Yeniden dene"dir: bağlantıyı yeniden kurar, durumu ve profil listesini yeniler,
     VPN bağlamaz. Sertifika karşılaştırması, zorla kapatma onayı ve profil geçiş onayı da kartın içinde açılır.
-  - **Diğer VPN'ler:** başlığın sağında + düğmesi; satırlar ince ayraçlı tek yuvarlatılmış grupta
-    (simge, ad, anahtar). Satıra tıklamak ya da klavyeyle seçmek profili düzenler; kalem üzerine gelince
-    ve klavye odağında görünür. Adres ve kullanıcı adı panelde gösterilmez. "Sunucular" grubu aynı
-    `PanelGroup` bileşenidir (bkz. SSH bölümü).
-  - **Alt satır:** solda sürüm (ve varsa "Deneme kipi" rozeti), sağda Ayarlar ve Çık simge düğmeleri.
-- Profil ve ayar pencereleri aynı gruplu düzendedir; profil penceresinde realm ve denetim adresi
-  "Gelişmiş" başlığı altındadır (hata varsa kendiliğinden açılır).
-- Tasarım: SF yazı tipi, sistem renkleri, gradyan ve gölge yok. Tıklanan alanlar en az 24 pt, simge
-  düğmelerinde erişilebilirlik etiketi ve ipucu var. Metin kontrastı ≥4,5:1 hedeflenir (ikincil metin ve
+  - **Sunucu ayrıntısı:** ad, kip rozeti, durum, kopyalanabilir `ssh ad` komutu, "Bağlantıyı dene" ve sonucu, kip
+    seçici, erişim anahtarı, "Düzenle" ve "Sil…". Adres ve kullanıcı adı gösterilmez.
+- Formlar (profil, sunucu, içe aktarma), sonuç adımı ve Ayarlar sağ sütunda açılır; üstte "‹ Geri" ve başlık,
+  altta sabit düğmeler vardır. Kaydedilmemiş yazı varken Esc, simge, "Geri", başka bir satır ya da Ayarlar
+  panelin içinde bir soru kartı açar: "Düzenlemeye dön" (Return) ya da "Kaydetmeden kapat". Silme onayları da aynı
+  kartla sorulur; ayrı uyarı penceresi yoktur (dosya seçici panele sayfa olarak bağlanır). Panel kapanırken
+  formdaki şifreler silinir. Profil formunda realm ve denetim adresi "Gelişmiş" başlığı altındadır (hata varsa
+  kendiliğinden açılır).
+- Tasarım: SF yazı tipi, gradyan yok. Simge düğmelerinin tıklama alanı en az 28 pt; hepsinde
+  erişilebilirlik etiketi ve ipucu var. Metin kontrastı ≥4,5:1 hedeflenir (ikincil metin ve
   belirgin düğme zemini bunun için ayarlıdır). Hareketi Azalt açıksa geçiş animasyonu yoktur.
 - Yanlış şifrede ve sertifika değişiminde kendiliğinden yeniden denemez. Sertifika değişince eski ve
   yeni parmak izi yan yana gösterilir; yeni sertifikaya yalnız onayınızla güvenilir.
@@ -47,9 +76,9 @@ diske profil ya da şifre yazmaz.
 ## SSH
 
 Kayıtlı sunucuya terminalden kısa adla bağlanılır (`ssh sunucu1`); `scp`, `sftp`, `rsync` ve `git` de aynı adla çalışır.
-Sunucular panelin "Sunucular" grubunda eklenir, düzenlenir ve kipi değiştirilir.
+Sunucular panelin "Sunucular" listesinde eklenir, düzenlenir ve kipi değiştirilir.
 
-Ekleme tek pencerede: **Bu Mac'ten al** (ssh ayarınızdaki sunucular), **Yapıştır** (IP, kullanıcı ve şifre ya da `ssh`
+Ekleme panelin sağ sütununda: **Bu Mac'ten al** (ssh ayarınızdaki sunucular), **Yapıştır** (IP, kullanıcı ve şifre ya da `ssh`
 komutu) ya da **Elle**. Sonra Ekle, Kur, dene. `~/.ssh` yalnız bu düğmeye basınca okunur ve hiçbir zaman yazılmaz;
 sunucunun parmak izi `known_hosts` ile karşılaştırılır, uyuşmayan kaydedilmez.
 
@@ -58,7 +87,7 @@ sunucunun parmak izi `known_hosts` ile karşılaştırılır, uyuşmayan kaydedi
   "Anahtarla atlanabilir" uyarısı çıkar.
 - **Şifresiz:** bağlantıyı uygulama kasadaki şifre ya da anahtarla açar, terminal o bağlantıyı kullanır. Bu Mac'teki
   her program şifre sormadan bağlanabilir. Sunucu anahtarı onaylanmış olmalıdır; anahtar değişirse bağlantı durur
-  ve uygulama sunucu penceresini açıp anahtarı yeniden almayı önerir. Yanlış şifre kasadaki değer değişene kadar
+  ve uygulama (panelde yarım iş yoksa) sunucunun formunu açıp anahtarı yeniden almayı önerir. Yanlış şifre kasadaki değer değişene kadar
   yeniden denenmez.
 - **Erişim kapalı:** `ssh` hemen hata verir.
 
@@ -71,16 +100,16 @@ Kurulum gerektirenler:
 
 Sınırlar: uygulama kapalıyken kısa adlar çalışmaz (`ssh` eskisi gibi davranır). Bir sunucuda en çok 10 eşzamanlı oturum
 açılır. Kendi SSH kütüphanesini kullanan programlar ve kendi `ControlPath` değerini veren araçlar (ör. Ansible)
-bu düzenden yararlanamaz. Şifre kabul eden gerçek bir sunucu
-denenmedi; şifre yolu sahte `ssh` ile, anahtar ve parolalı anahtar yolu gerçek `sshd` ile sınandı. Ayrıntı:
+bu düzenden yararlanamaz. Otomatik testlerde şifre yolu
+sahte `ssh` ile, anahtar ve parolalı anahtar yolu yerel bir `sshd` ile sınanır. Ayrıntı:
 `docs/ANALIZ.md` bölüm 5.
 
 ## Gereksinimler
 
-macOS 14 veya üstü, Xcode komut satırı araçları (Swift 5.9+). Terminal bağlantısı (`ssh sunucu1`) için OpenSSH 9.9
+Derleme ve kurulum için gerekenler "Kurulum" bölümündedir. Terminal bağlantısı (`ssh sunucu1`) için OpenSSH 9.9
 ya da sonrası gerekir; uygulama `/usr/bin/ssh -V` ile denetler, eskiyse `~/.ssh/config`e dokunmaz ve nedenini yazar.
 
-## Derleme ve deneme
+## Geliştirme
 
 ```sh
 swift build        # derleme
@@ -105,7 +134,7 @@ Deneme için ortam değişkenleri:
 
 ```sh
 ./Tests/scripts/uygulama-uctan-uca.sh   # ./build.sh paketiyle SSH uçtan uca (geçici sshd, ~20 sn)
-dist/GateGlance.app/Contents/MacOS/GateGlance --snapshot <dizin>   # panelin bütün durumları, pencereler ve simgeler PNG (açık/koyu)
+dist/GateGlance.app/Contents/MacOS/GateGlance --snapshot <dizin>   # panelin bütün ekranları ve simgeler PNG (açık/koyu)
 ```
 
 ## Yapı

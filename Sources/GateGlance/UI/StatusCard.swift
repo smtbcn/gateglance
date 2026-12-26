@@ -31,7 +31,7 @@ struct StatusCard: View {
         .foregroundStyle(colors.text)
         .tint(colors.text)
         .background {
-            // Yalnız renk canlandırılır; kartın boyu canlandırılmaz (panel penceresi boyunu anında alır).
+            // Yalnız renk canlandırılır; kartın boyu canlandırılmaz (panel sabit boyutludur).
             RoundedRectangle(cornerRadius: Radius.xl, style: .continuous)
                 .animation(reduceMotion ? nil : Motion.stateChange) { $0.foregroundStyle(colors.fill) }
         }

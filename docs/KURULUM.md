@@ -69,9 +69,9 @@ Yeniden çalıştırmak güncellemedir. Yardımcı açık bir VPN tüneli tutuyo
 open /Applications/GateGlance.app
 ```
 
-Menü çubuğundaki simgeye tıklayın, "Profil ekle" düğmesine basın (sonraki profiller için "Diğer VPN'ler" yanındaki +) ve doldurun: ad, adres, port, kullanıcı adı, şifre. Şifreyi yalnız bu pencereye yazın; hiçbir yere kopyalanmaz. Sunucu sertifikası ilk bağlanışta sorulursa parmak izini kendi kayıtlarınızla karşılaştırıp onaylayın.
+Menü çubuğundaki simgeye tıklayın, açılan panelde "VPN" başlığının yanındaki + düğmesine basın ve doldurun: ad, adres, kullanıcı adı, şifre (port "Gelişmiş" altındadır). Şifreyi yalnız bu forma yazın; hiçbir yere kopyalanmaz. Sunucu sertifikası ilk bağlanışta sorulursa parmak izini kendi kayıtlarınızla karşılaştırıp onaylayın.
 
-Geri dönüş: profili uygulamada silin (profil adına tıklayın, "Sil…"), ya da uygulamadan çıkın. Kasa root'a ait dosyada durur; tamamen silmek için `sudo ./scripts/yardimci-kaldir.sh --kasayi-sil`.
+Geri dönüş: profili uygulamada silin (soldan profili seçin, "Sil…"), ya da uygulamadan çıkın. Kasa root'a ait dosyada durur; tamamen silmek için `sudo ./scripts/yardimci-kaldir.sh --kasayi-sil`.
 
 ### 1.5 Eski VPN'i kapatın, GateGlance ile açın
 
@@ -101,18 +101,18 @@ Sorunsuz birkaç gün geçtiyse bugün kullandığınız VPN betiğini ve onun A
 
 ### 2.1 Sunucuyu ekle
 
-Panelde "Sunucular" başlığındaki "Ekle"ye basın, üç yoldan birini seçin:
+Panelde "Sunucular" başlığının yanındaki + düğmesine basın, üç yoldan birini seçin:
 
 - **Bu Mac'ten al:** `~/.ssh/config` içindeki sunucular listelenir (yalnız bu düğmeye basınca okunur, dosyalara yazılmaz). İstediklerinizi işaretleyin, gerekirse şifre yazın, "Ekle". Sunucunun parmak izi `known_hosts` ile karşılaştırılır; aynıysa soru çıkmaz, farklıysa kaydedilmez.
 - **Yapıştır:** IP, kullanıcı ve şifre ya da `ssh` komutunu kutuya yapıştırın; yalnız eksik alanlar sorulur. İlk bağlanışta parmak izi gösterilir; bilgiyi verenden aldığınız izle karşılaştırıp "Devam et".
 - **Elle:** kısa ad, adres, kullanıcı, şifre ya da özel anahtar. Port, kip ve VPN "Gelişmiş" altındadır.
 
-Özel anahtar ed25519, ecdsa ya da rsa olmalı (OpenSSH biçimi). Dosya seçerken pencere `~/.ssh` içinde, gizli dosyalar görünür açılır; `.ppk` (PuTTY) desteklenmez, PuTTYgen'de "Export OpenSSH key" ile kaydedin. Şifreli eski PEM anahtarını `ssh-keygen -p -f <dosya>` ile OpenSSH biçimine çevirin.
+Özel anahtar ed25519, ecdsa ya da rsa olmalı (OpenSSH biçimi). Dosya seçici `~/.ssh` içinde, gizli dosyalar görünür açılır; `.ppk` (PuTTY) desteklenmez, PuTTYgen'de "Export OpenSSH key" ile kaydedin. Şifreli eski PEM anahtarını `ssh-keygen -p -f <dosya>` ile OpenSSH biçimine çevirin.
 
 - **Şifresiz** (varsayılan): `ssh ad` sormadan girer. Bu Mac'te sizin hesabınızla çalışan her program (yapay zekâ araçları dahil) aynı yoldan girebilir ve o sunucu kullanıcısının bütün yetkisine sahip olur. GateGlance komutları süzmez. Yalnız okuma istiyorsanız sunucuda yazma yetkisi olmayan ayrı bir kullanıcı açıp onu girin.
 - **Şifreli:** terminal her girişte şifreyi sorar.
 
-Ekledikten sonra aynı pencerede sonuç adımı açılır: "Bağlantıyı dene" kendiliğinden çalışır ("Çalışıyor" ya da nedeni). Şifresiz kipte ana bağlantı açılır, sunucuda komut çalıştırılmaz. Şifreli kipte yalnız ulaşılabilirlik ve anahtar denetlenir.
+Ekledikten sonra aynı yerde sonuç adımı açılır: "Bağlantıyı dene" kendiliğinden çalışır ("Çalışıyor" ya da nedeni). Şifresiz kipte ana bağlantı açılır, sunucuda komut çalıştırılmaz. Şifreli kipte yalnız ulaşılabilirlik ve anahtar denetlenir.
 
 Geri dönüş: sunucuya tıklayın, "Sil…".
 

@@ -1,12 +1,11 @@
 import GateGlanceCore
 import SwiftUI
 
-/// "Sunucuları içe aktar": ssh ayarındaki sunucuları işaretle, "Ekle". Sonuç adımı aynı pencerededir.
+/// "Sunucuları içe aktar": ssh ayarındaki sunucuları işaretle, "Ekle". Sonuç adımı aynı ekrandadır. Liste taşarsa kayar;
+/// düğmeler altta sabit kalır.
 struct ServerImportView: View {
     @ObservedObject var model: SSHImportModel
     @ObservedObject var ssh: SSHModel
-    /// Liste bu yükseklikten uzunsa kayar; düğmeler altta sabit kalır. nil: sınırsız (anlık görüntü).
-    var maxListHeight: CGFloat? = 340
 
     var body: some View {
         VStack(spacing: 0) {
@@ -15,9 +14,9 @@ struct ServerImportView: View {
                 Text("~/.ssh/config okunuyor…")
                     .font(.system(size: 13))
                     .foregroundStyle(Color.secondaryText)
-                    .frame(maxWidth: .infinity, minHeight: 160)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .list:
-                list
+                ScrollView { list }
                 footer
             case .result:
                 ServerResultView(
@@ -26,8 +25,6 @@ struct ServerImportView: View {
             }
         }
         .textFieldStyle(.plain)
-        .frame(width: 480)
-        .background(Color.canvas)
         .task { if model.step == .loading { await model.load() } }
     }
 
@@ -39,16 +36,13 @@ struct ServerImportView: View {
                 NoticeBox(kind: .info, text: problem)
             } else {
                 modeGroup
-                if let maxListHeight {
-                    ScrollView { rows }.frame(maxHeight: maxListHeight)
-                } else {
-                    rows
-                }
+                rows
             }
         }
         .padding(.horizontal, 20)
         .padding(.top, 20)
         .padding(.bottom, 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var modeGroup: some View {
@@ -92,7 +86,7 @@ struct ServerImportView: View {
                     .accessibilityElement(children: .combine)
                 }
                 Spacer(minLength: 0)
-                SecondaryButton(title: "Vazgeç") { model.close() }.keyboardShortcut(.cancelAction)
+                SecondaryButton(title: "Vazgeç") { model.close() }
                 MainButton(title: model.adding ? "Ekleniyor…" : "Ekle (\(model.addableCount))", enabled: model.addableCount > 0 && !model.adding) {
                     model.addSelected()
                 }

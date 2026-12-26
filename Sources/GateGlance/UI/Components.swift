@@ -48,7 +48,7 @@ extension TunnelState {
     }
 }
 
-/// Yuvarlatılmış kare içinde kalkan (pencerelerde ve satırlarda).
+/// Yuvarlatılmış kare içinde kalkan.
 struct StatusSquare: View {
     let symbol: String
     let tone: StatusTone
@@ -163,7 +163,7 @@ struct PanelGroup<Content: View>: View {
     }
 }
 
-/// Grup içinde boş durum satırı (pencerelerde). Panelde boş gri kutu yerine çağrı düğmesi kullanılır.
+/// Grup içinde boş durum satırı.
 struct EmptyRow: View {
     let text: String
 
@@ -173,43 +173,6 @@ struct EmptyRow: View {
             .foregroundStyle(Color.secondaryText)
             .frame(maxWidth: .infinity, minHeight: Metrics.rowHeight, alignment: .leading)
             .padding(.horizontal, Metrics.cardPadding)
-    }
-}
-
-/// Pencerelerin üst başlığı: büyük başlık, altında tek cümle, solda isteğe bağlı simge.
-struct WindowHeader: View {
-    let title: String
-    var subtitle: String?
-    var systemImage: String?
-    var tone: StatusTone = .good
-
-    var body: some View {
-        HStack(alignment: .center, spacing: Space.m) {
-            if let systemImage {
-                RoundedRectangle(cornerRadius: Radius.l, style: .continuous)
-                    .fill(tone.card.fill)
-                    .frame(width: 44, height: 44)
-                    .overlay(
-                        Image(systemName: systemImage)
-                            .font(.system(size: 21, weight: .semibold))
-                            .foregroundStyle(tone.card.text)
-                    )
-                    .accessibilityHidden(true)
-            }
-            VStack(alignment: .leading, spacing: Space.xxs) {
-                Text(title)
-                    .font(.windowTitle)
-                    .foregroundStyle(Color.textPrimary)
-                    .accessibilityAddTraits(.isHeader)
-                if let subtitle {
-                    Text(subtitle)
-                        .font(.body13)
-                        .foregroundStyle(Color.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Spacer(minLength: 0)
-        }
     }
 }
 
@@ -240,7 +203,8 @@ final class KeyboardFocusVisibility: ObservableObject {
 
     @Published private(set) var isKeyboardNavigating = false
     /// Panel penceresi: burada ilk Tab odağı taşımaz, yalnız o an odaktaki öğeyi gösterir (panel açılınca ilk
-    /// denetim görünmeden odaktadır; yoksa ilk Tab onu atlardı). Panelde yazı alanı yoktur.
+    /// denetim görünmeden odaktadır; yoksa ilk Tab onu atlardı). İlk yanıtlayıcı bir yazı alanıysa (formlar)
+    /// Tab yutulmaz, odağı taşır.
     weak var revealWindow: NSWindow?
     private var monitor: Any?
 
@@ -261,7 +225,8 @@ final class KeyboardFocusVisibility: ObservableObject {
             // Tab (48) ve ok tuşları (123-126) gezinmedir; harf yazmak değildir.
             guard [48, 123, 124, 125, 126].contains(event.keyCode), !isKeyboardNavigating else { return true }
             isKeyboardNavigating = true
-            if event.keyCode == 48, let window = revealWindow, event.window === window || event.windowNumber == window.windowNumber {
+            if event.keyCode == 48, let window = revealWindow, event.window === window || event.windowNumber == window.windowNumber,
+               !(window.firstResponder is NSText) {
                 return false
             }
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
@@ -1066,7 +1031,7 @@ struct DisclosureSection<Content: View>: View {
     }
 }
 
-// MARK: Uyarı kutusu (pencerelerde)
+// MARK: Uyarı kutusu
 
 enum NoticeKind {
     case info, warning, error

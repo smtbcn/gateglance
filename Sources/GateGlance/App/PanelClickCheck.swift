@@ -36,16 +36,14 @@ struct LatencyVPNService: VPNService {
 @MainActor
 final class PanelClickCheck {
     private let model: VPNModel
-    private let menuBar: MenuBarController
-    private let windows: WindowCoordinator
+    private let panel: PanelController
     private var failures = 0
     /// Tek tıktan sonra kartın "Bağlanıyor…" ya da "Kapanıyor…" göstermesi için üst sınır.
     static let budget: TimeInterval = 0.1
 
-    init(model: VPNModel, menuBar: MenuBarController, windows: WindowCoordinator) {
+    init(model: VPNModel, panel: PanelController) {
         self.model = model
-        self.menuBar = menuBar
-        self.windows = windows
+        self.panel = panel
     }
 
     func run() async {
@@ -55,14 +53,10 @@ final class PanelClickCheck {
 
         // 1) Panel, uygulama etkin değilken açılır (menü simgesine ilk tık gibi). Durum öğesinin yerleşmesi beklenir.
         // Durum öğesi menü çubuğuna yerleşmeden panel açılamaz; birkaç kez denenir.
-        var attempts = 0
-        repeat {
-            await spin(0.5)
-            menuBar.showPopover()
-            await spin(0.35)
-            attempts += 1
-        } while menuBar.popoverWindow == nil && attempts < 8
-        guard let window = menuBar.popoverWindow else { return finish("panel penceresi yok (açık=\(menuBar.isPopoverShown))") }
+        await spin(0.8)
+        panel.show()
+        await spin(0.35)
+        guard let window = panel.window else { return finish("panel penceresi yok (açık=\(panel.isOpen))") }
         log("panel açıldı: pencere anahtar=\(window.isKeyWindow) uygulama etkin=\(NSApp.isActive) ilk yanıtlayan=\(describe(window.firstResponder))")
         if KeyboardFocusVisibility.shared.isKeyboardNavigating { fail("fareyle açılan panelde odak halkası görünür durumda") }
         else { pass("fareyle açılan panelde odak halkası görünmüyor") }
@@ -85,117 +79,176 @@ final class PanelClickCheck {
         guard await waitUntil(6, { self.model.status.state == .off }) else { return finish("bağlantı kapanmadı: \(model.status.state)") }
         pass("bağlantı kapandı")
 
-        // 4) Panel anahtar değilken: başka bir pencere anahtar olur. Geçici panel bunda kapanırsa "anahtar olmayan açık
-        // panel" durumu hiç oluşmaz; açık kalırsa ilk tık yine işlemeli.
+        // 4) Panel anahtar değilken: başka bir pencere anahtar olur. Panel açık kalır; ilk tık yine işlemeli.
         let other = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 40, height: 40), styleMask: [.titled], backing: .buffered, defer: false)
         other.isReleasedWhenClosed = false
         other.makeKeyAndOrderFront(nil)
         await spin(0.3)
-        if menuBar.isPopoverShown, let panel = menuBar.popoverWindow {
-            log("başka pencere anahtar: panel açık, panel anahtar=\(panel.isKeyWindow)")
-            await clickAndMeasure(in: panel, expectTitle: "Bağlanıyor…", expectSwitch: "açık", phase: "bağlan (panel anahtar=\(panel.isKeyWindow))")
+        if panel.isOpen, let shown = panel.window {
+            log("başka pencere anahtar: panel açık, panel anahtar=\(shown.isKeyWindow)")
+            await clickAndMeasure(in: shown, expectTitle: "Bağlanıyor…", expectSwitch: "açık", phase: "bağlan (panel anahtar=\(shown.isKeyWindow))")
             _ = await waitUntil(6, { self.model.status.state.isOn })
             model.disconnect()
             _ = await waitUntil(6, { self.model.status.state == .off })
         } else {
-            pass("başka pencere anahtar olunca geçici panel kapandı (anahtar olmayan açık panel oluşmuyor)")
+            fail("başka pencere anahtar olunca panel kapandı")
         }
         other.orderOut(nil)
 
-        // 5) Klavye: panel yeniden açılır; Tab ile odak halkası görünür olur.
-        if !menuBar.isPopoverShown {
-            menuBar.showPopover()
+        // 5) Klavye: Tab ile odak halkası görünür olur.
+        if !panel.isOpen {
+            panel.show()
             await spin(0.35)
         }
-        guard let panel = menuBar.popoverWindow else { return finish("panel yeniden açılmadı") }
+        guard let shownPanel = panel.window else { return finish("panel yeniden açılmadı") }
         let tab = NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: panel.windowNumber, context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48
+            windowNumber: shownPanel.windowNumber, context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48
         )
         if let tab { NSApp.postEvent(tab, atStart: false) }
         await spin(0.2)
         KeyboardFocusVisibility.shared.isKeyboardNavigating ? pass("Tab sonrası odak halkası görünür") : fail("Tab sonrası odak halkası görünmedi")
-        menuBar.closePopover()
+        panel.hide()
         await spin(0.2)
-        await checkWindows()
+        await checkActivationPolicy()
+        await checkIconToggle()
+        await checkEscape()
+        await checkUnsavedQuestion()
+        await checkSecretsAndLastScreen()
+        panel.hide()
         finish(nil)
     }
 
-    // MARK: Pencereler, Dock ve kaydedilmemiş form
+    // MARK: Etkinleştirme kipi
 
-    private func checkWindows() async {
-        NSApp.activationPolicy() == .accessory ? pass("pencere yokken yalnız menü çubuğunda (.accessory)") : fail("başlangıç kipi \(NSApp.activationPolicy().rawValue)")
-        windows.showEditor(for: nil)
+    /// Panel kapalıyken yalnız menü çubuğunda (`.accessory`), açıkken Dock ve Cmd+Tab'da (`.regular`).
+    private func checkActivationPolicy() async {
+        NSApp.activationPolicy() == .accessory ? pass("panel kapalıyken yalnız menü çubuğunda (.accessory)") : fail("kapalıyken kip \(NSApp.activationPolicy().rawValue)")
+        panel.show()
         await spin(0.4)
-        guard let editor = windows.openWindows.first else { return fail("profil penceresi açılmadı") }
-        NSApp.activationPolicy() == .regular ? pass("pencere açıkken Dock ve Cmd+Tab'da (.regular)") : fail("pencere açıkken kip \(NSApp.activationPolicy().rawValue)")
-        let edit = NSApp.mainMenu?.items.first(where: { $0.submenu?.title == "Düzen" })?.submenu
-        edit?.item(withTitle: "Yapıştır")?.keyEquivalent == "v" ? pass("ana menüde Düzen > Yapıştır (⌘V)") : fail("ana menüde ⌘V yok")
-
-        // Ad alanına yaz (alan düzenleyicisine metin eklenir; pano kullanılmaz).
-        guard let field = Self.firstTextField(in: editor.contentView) else { return fail("profil penceresinde yazı alanı yok") }
-        editor.makeFirstResponder(field)
-        await spin(0.1)
-        (field.currentEditor() as? NSTextView)?.insertText("Deneme ağı", replacementRange: NSRange(location: NSNotFound, length: 0))
-        await spin(0.2)
-        let pasteTarget = NSApp.target(forAction: #selector(NSText.paste(_:)), to: nil, from: nil)
-        pasteTarget != nil ? pass("odaktaki alan ⌘V için hedef (\(pasteTarget.map { String(describing: type(of: $0)) } ?? "-"))")
-            : fail("⌘V hedefi yok (anahtar pencere editör=\(NSApp.keyWindow === editor) ilk yanıtlayan=\(describe(editor.firstResponder)) etkin=\(NSApp.isActive))")
-
-        // Panel açılınca pencere öne gelir, panel anahtar olur ve kullanılabilir.
-        menuBar.showPopover()
-        await spin(0.35)
-        if let panel = menuBar.popoverWindow, panel.isKeyWindow, editor.isVisible {
-            pass("menü simgesi: pencere açık ve önde, panel anahtar")
-        } else {
-            fail("menü simgesi: panel anahtar=\(menuBar.popoverWindow?.isKeyWindow ?? false) pencere görünür=\(editor.isVisible)")
-        }
-        menuBar.closePopover()
-        await spin(0.2)
-
-        // Arkaya gitmek formu silmez.
-        editor.orderBack(nil)
-        await spin(0.2)
-        Self.firstTextField(in: editor.contentView)?.stringValue.contains("Deneme ağı") == true
-            ? pass("pencere arkaya gidince yazı duruyor") : fail("pencere arkaya gidince yazı kayboldu")
-
-        // Dock simgesi: pencere öne gelir.
-        _ = NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: true)
+        NSApp.activationPolicy() == .regular ? pass("panel açıkken Dock ve Cmd+Tab'da (.regular)") : fail("açıkken kip \(NSApp.activationPolicy().rawValue)")
+        panel.hide()
         await spin(0.3)
-        let front = NSApp.orderedWindows.first(where: { $0.isVisible && $0.level == .normal })
-        front === editor ? pass("Dock simgesi: pencere öne geldi (anahtar=\(editor.isKeyWindow), etkin=\(NSApp.isActive))")
-            : fail("Dock simgesi: öndeki pencere editör değil")
+        NSApp.activationPolicy() == .accessory ? pass("panel kapanınca yeniden .accessory") : fail("kapanınca kip \(NSApp.activationPolicy().rawValue)")
+    }
 
-        // Kapatma: kaydedilmemiş yazı var, sorulur; varsayılan güvenli seçenek.
-        editor.performClose(nil)
-        await spin(0.4)
-        guard let sheet = editor.attachedSheet else { return fail("kaydedilmemiş formda kapatma sorulmadı") }
-        let buttons = Self.buttons(in: sheet.contentView)
-        pass("kapatırken soruldu: \(buttons.map(\.title).joined(separator: " / "))")
-        let defaultButton = buttons.first(where: { $0.keyEquivalent == "\r" })
-        defaultButton?.title == "Düzenlemeye dön" ? pass("varsayılan (Return) düğme: Düzenlemeye dön")
-            : fail("varsayılan düğme güvenli seçenek değil: \(defaultButton?.title ?? "yok")")
-        buttons.first(where: { $0.title == "Düzenlemeye dön" })?.performClick(nil)
-        await spin(0.4)
-        editor.isVisible && editor.attachedSheet == nil ? pass("Düzenlemeye dön: pencere ve yazı kaldı") : fail("Düzenlemeye dön pencereyi kapattı")
-        editor.performClose(nil)
-        await spin(0.4)
-        guard let second = editor.attachedSheet else { return fail("ikinci kapatmada sorulmadı") }
-        Self.buttons(in: second.contentView).first(where: { $0.title == "Kaydetmeden kapat" })?.performClick(nil)
-        await spin(0.5)
-        !editor.isVisible ? pass("Kaydetmeden kapat: pencere kapandı") : fail("pencere kapanmadı")
-        NSApp.activationPolicy() == .accessory ? pass("son pencere kapanınca yeniden .accessory") : fail("son pencereden sonra kip \(NSApp.activationPolicy().rawValue)")
+    // MARK: Simge, Esc, soru kartı
 
-        // Değişiklik yoksa sorulmadan kapanır.
-        windows.showSettings()
-        await spin(0.4)
-        if let settings = windows.openWindows.first {
-            settings.performClose(nil)
-            await spin(0.4)
-            !settings.isVisible ? pass("ayarlar penceresi sorulmadan kapandı") : fail("ayarlar penceresi kapanmadı")
-        }
+    /// Menü simgesi tek olayda açar ve kapatır; art arda iki tık gecikme beklemeden aç-kapa yapar.
+    private func checkIconToggle() async {
+        panel.toggleFromStatusItem()
+        panel.isOpen ? pass("simge tıklaması: panel tek olayda açıldı") : fail("simge tıklaması paneli açmadı")
+        await spin(0.3)
+        panel.toggleFromStatusItem()
+        !panel.isOpen ? pass("simge tıklaması: panel tek olayda kapandı (gecikme yok)") : fail("ikinci simge tıklaması paneli kapatmadı")
         await spin(0.2)
-        NSApp.activationPolicy() == .accessory ? pass("ayarlardan sonra yeniden .accessory") : fail("ayarlardan sonra kip \(NSApp.activationPolicy().rawValue)")
+        panel.toggleFromStatusItem()
+        panel.isOpen ? pass("kapandıktan hemen sonra simge yeniden açtı") : fail("kapandıktan hemen sonra simge açmadı")
+        await spin(0.3)
+    }
+
+    /// Esc paneli kapatır (kaydedilmemiş yazı yokken); işaretli metin varken Esc pencereye ait değildir (denetlenemez, yalnız kodda).
+    private func checkEscape() async {
+        if !panel.isOpen { panel.show(); await spin(0.3) }
+        guard let window = panel.window else { return fail("Esc denetimi: panel yok") }
+        Self.sendEscape(to: window)
+        await spin(0.3)
+        !panel.isOpen ? pass("Esc paneli kapattı") : fail("Esc paneli kapatmadı")
+        NSApp.activationPolicy() == .accessory ? pass("Esc sonrası .accessory") : fail("Esc sonrası kip \(NSApp.activationPolicy().rawValue)")
+    }
+
+    /// Yarım formda Esc ve simge soru açar; "Düzenlemeye dön" formu korur, "Kaydetmeden kapat" kapatır ve formu sıfırlar.
+    private func checkUnsavedQuestion() async {
+        let navigator = panel.navigator
+        panel.show()
+        await spin(0.3)
+        navigator.showProfileEditor(for: nil)
+        await spin(0.1)
+        navigator.profileEditor?.draft.name = "Yarım profil"
+        guard let window = panel.window else { return fail("soru denetimi: panel yok") }
+
+        Self.sendEscape(to: window)
+        await spin(0.2)
+        panel.isOpen && navigator.question != nil ? pass("yarım formda Esc: panel açık, soru kartı çıktı (\(navigator.question?.confirmTitle ?? "-"))")
+            : fail("yarım formda Esc: açık=\(panel.isOpen) soru=\(navigator.question != nil)")
+        navigator.question?.cancelTitle == "Düzenlemeye dön" ? pass("güvenli düğme 'Düzenlemeye dön'") : fail("güvenli düğme adı: \(navigator.question?.cancelTitle ?? "-")")
+
+        // Birinci yanıt: Esc soruyu iptal eder; form yerinde kalır.
+        Self.sendEscape(to: window)
+        await spin(0.2)
+        panel.isOpen && navigator.question == nil && navigator.route == .profileEditor && navigator.profileEditor?.draft.name == "Yarım profil"
+            ? pass("soruda Esc: soru kapandı, panel ve yazı yerinde")
+            : fail("soruda Esc: açık=\(panel.isOpen) soru=\(navigator.question != nil) ekran=\(navigator.route)")
+
+        // Simge tıklaması da aynı soruyu açar.
+        panel.toggleFromStatusItem()
+        await spin(0.2)
+        panel.isOpen && navigator.question != nil ? pass("yarım formda simge tıklaması: panel açık, soru kartı çıktı") : fail("simge tıklaması soru açmadı (açık=\(panel.isOpen))")
+
+        // İkinci yanıt: "Kaydetmeden kapat".
+        let old = navigator.profileEditor
+        await navigator.confirmQuestion()
+        await spin(0.3)
+        !panel.isOpen ? pass("Kaydetmeden kapat: panel kapandı") : fail("Kaydetmeden kapat paneli kapatmadı")
+        panel.show()
+        await spin(0.3)
+        navigator.route == .profileEditor && navigator.profileEditor !== old && navigator.profileEditor?.draft.name == ""
+            ? pass("yeniden açılınca aynı ekran, yazılanlar silinmiş")
+            : fail("yeniden açılış: ekran=\(navigator.route) ad='\(navigator.profileEditor?.draft.name ?? "-")'")
+    }
+
+    /// Kapanınca formdaki şifre silinir; yeniden açılınca son ekranda devam edilir.
+    private func checkSecretsAndLastScreen() async {
+        let navigator = panel.navigator
+        if !panel.isOpen { panel.show(); await spin(0.3) }
+        // Form açıkken kapanış (Kaydetmeden kapat dışında, ör. süreç içi hide): şifre silinir, model yerinde kalır.
+        navigator.showProfileEditor(for: navigator.vpn.entries.first?.id)
+        await spin(0.1)
+        navigator.profileEditor?.password = "gizli-deneme"
+        let model = navigator.profileEditor
+        panel.hide()
+        await spin(0.2)
+        model?.password == "" ? pass("kapanınca profil formunun şifresi silindi") : fail("kapanınca şifre silinmedi")
+        panel.show()
+        await spin(0.3)
+        navigator.route == .profileEditor ? pass("yeniden açılınca son ekran: profil formu") : fail("yeniden açılış ekranı \(navigator.route)")
+        navigator.back()
+        await spin(0.1)
+
+        // Sunucu formundaki şifre ve ayrıntı ekranı.
+        navigator.showServerEditor(for: nil)
+        navigator.serverEditor?.startManually()
+        navigator.serverEditor?.password = "gizli-deneme"
+        let server = navigator.serverEditor
+        panel.hide()
+        await spin(0.2)
+        server?.password == "" ? pass("kapanınca sunucu formunun şifresi silindi") : fail("sunucu şifresi silinmedi")
+        panel.show()
+        await spin(0.3)
+        navigator.back()
+        // Kaydedilmemiş yazı yok (şifre silindi, alanlar boş): geri doğrudan çıkar ya da soru sorar; soruysa onaylanır.
+        if navigator.question != nil { await navigator.confirmQuestion() }
+        await spin(0.1)
+        if let second = navigator.ssh.entries.last {
+            navigator.select(.server(second.id))
+            await spin(0.1)
+            panel.hide()
+            await spin(0.2)
+            panel.show()
+            await spin(0.3)
+            navigator.route == .server(second.id) ? pass("yeniden açılınca son ayrıntı ekranı (sunucu)") : fail("son ekran kaybolmuş: \(navigator.route)")
+        }
+        panel.hide()
+        await spin(0.2)
+    }
+
+    /// Esc tuşu olayı doğrudan pencereye gider (gerçek klavye yolu: `PanelWindow.sendEvent`).
+    static func sendEscape(to window: NSWindow) {
+        guard let event = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53
+        ) else { return }
+        window.sendEvent(event)
     }
 
     private static func firstTextField(in root: NSView?) -> NSTextField? {
@@ -272,11 +325,8 @@ final class PanelClickCheck {
     /// yoksa hiyerarşideki ilk `NSSwitch` (eski `Toggle`).
     static func locateCardSwitch(in window: NSWindow) -> NSPoint? {
         if let frame = AutomationFrames.shared.frames[AutomationFrames.cardSwitch], let host = window.contentView {
-            // Kök görünüm barındıranın güvenli alanı kadar içeride ve yatayda ortalıdır (panel okun altına uzanır).
-            let insets = host.safeAreaInsets
-            let rootWidth = Metrics.panelWidth
-            let left = insets.left + max(0, (host.bounds.width - insets.left - insets.right - rootWidth) / 2)
-            let local = NSPoint(x: left + frame.midX, y: insets.top + frame.midY)
+            // Kök görünüm pencerenin içeriğini baştan sona doldurur; çerçeve sol üst köken, AppKit sol alt köken.
+            let local = NSPoint(x: frame.midX, y: frame.midY)
             let flipped = host.isFlipped ? local : NSPoint(x: local.x, y: host.bounds.height - local.y)
             return host.convert(flipped, to: nil)
         }

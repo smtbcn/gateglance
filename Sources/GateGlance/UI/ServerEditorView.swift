@@ -2,13 +2,11 @@ import GateGlanceCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Sunucu penceresi. Yeni sunucuda adımlar: seçim (Yapıştır / Bu Mac'ten al / Elle) → form → parmak izi sorusu → sonuç.
+/// Sunucu formu (panelin sağ sütununda). Yeni sunucuda adımlar: seçim (Yapıştır / Bu Mac'ten al / Elle) → form → parmak izi sorusu → sonuç.
 /// Görünen form en çok ad, adres, kullanıcı ve şifre ya da anahtardır; port, kip, VPN ve anahtar parolası "Gelişmiş"tedir.
 struct ServerEditorView: View {
     @ObservedObject var model: SSHEditorModel
     @ObservedObject var ssh: SSHModel
-    /// Form bu yükseklikten uzunsa kayar; düğmeler altta sabit kalır. nil: sınırsız (anlık görüntü).
-    var maxContentHeight: CGFloat? = 600
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Yapıştırılan şifreyi kontrol etmek için göster düğmesi; varsayılan kapalı.
@@ -30,8 +28,6 @@ struct ServerEditorView: View {
             }
         }
         .textFieldStyle(.plain)
-        .frame(width: 480)
-        .background(Color.canvas)
         .quickAnimation(reduceMotion, value: model.step)
         .quickAnimation(reduceMotion, value: model.advancedOpen)
         .onDrop(of: [UTType.fileURL], isTargeted: nil) { providers in
@@ -43,25 +39,11 @@ struct ServerEditorView: View {
             return true
         }
         .task { await model.loadHomeHints() }
-        .confirmationDialog(
-            "“\(model.form.alias)” silinsin mi?",
-            isPresented: $model.confirmingDelete,
-            titleVisibility: .visible
-        ) {
-            Button("Sil", role: .destructive) { model.delete() }
-            Button("Vazgeç", role: .cancel) {}
-        } message: {
-            Text("Kayıtlı şifre ve anahtar da silinir; terminalde “\(SSHPresentation.exampleCommand(alias: model.form.alias))” çalışmaz. Bu işlem geri alınamaz.")
-        }
     }
 
-    @ViewBuilder
+    /// Gövde taşarsa kayar; alt düğmeler (dışarıdaki `footerBar`) sabit kalır.
     private func scrolling<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        if let maxContentHeight {
-            ScrollView { content() }.frame(maxHeight: maxContentHeight)
-        } else {
-            content()
-        }
+        ScrollView { content() }
     }
 
     private func page<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
@@ -69,21 +51,22 @@ struct ServerEditorView: View {
             .padding(.horizontal, 20)
             .padding(.top, 20)
             .padding(.bottom, 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: Seçim
 
     private var chooseStep: some View {
         VStack(spacing: 0) {
-            page {
+            ScrollView { page {
                 Text("Sunucu bilgisini nasıl vereceksiniz?").font(.headline15)
                 HStack(alignment: .top, spacing: 10) {
                     ChoiceCard(systemImage: "doc.on.clipboard", title: "Yapıştır", detail: "IP, kullanıcı ve şifre ya da ssh komutu", isSelected: model.pasteChosen) {
                         model.choosePaste()
                     }
                     ChoiceCard(systemImage: "macbook", title: "Bu Mac'ten al", detail: "ssh ayarınızdaki sunucular") {
+                        // İçe aktarma ekranı bu formun yerine geçer; ayrıca kapatmak gerekmez.
                         model.openImport()
-                        model.close()
                     }
                     ChoiceCard(systemImage: "keyboard", title: "Elle", detail: "Alanları kendiniz doldurun") {
                         model.startManually()
@@ -96,9 +79,9 @@ struct ServerEditorView: View {
                         .font(.caption12)
                         .foregroundStyle(Color.secondaryText)
                 }
-            }
+            } }
             footerBar {
-                SecondaryButton(title: "Vazgeç") { model.close() }.keyboardShortcut(.cancelAction)
+                SecondaryButton(title: "Vazgeç") { model.close() }
                 if model.pasteChosen {
                     MainButton(title: "Devam", enabled: !model.pasteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
                         model.applyTypedPaste()
@@ -269,7 +252,7 @@ struct ServerEditorView: View {
         FieldRow(
             label: "Özel anahtar", error: model.errors[.privateKey],
             helper: model.errors[.privateKey] != nil ? nil
-                : (model.storedPrivateKey ? "Değiştirmek için yeni dosya seçin. Dosyanın içeriği kasaya yazılır." : "Dosyayı pencereye bırakın, seçin ya da metni yapıştırın.")
+                : (model.storedPrivateKey ? "Değiştirmek için yeni dosya seçin. Dosyanın içeriği kasaya yazılır." : "Dosyayı forma bırakın, seçin ya da metni yapıştırın.")
         ) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(keyStatusText)
@@ -505,9 +488,9 @@ struct ServerEditorView: View {
         footerBar {
             switch model.scan {
             case .scanning:
-                SecondaryButton(title: "Vazgeç") { model.cancelScan() }.keyboardShortcut(.cancelAction)
+                SecondaryButton(title: "Vazgeç") { model.cancelScan() }
             case .failed:
-                SecondaryButton(title: "Geri") { model.cancelScan() }.keyboardShortcut(.cancelAction)
+                SecondaryButton(title: "Geri") { model.cancelScan() }
                 PrimaryButton(title: "Yeniden dene") { model.scanHostKeys() }.keyboardShortcut(.defaultAction)
             case .done(_, .changed):
                 // Değişmiş anahtar: ana düğme yok. "Vazgeç" nötr ve Enter'ın varsayılanı; onay ikincil, uyarı tonunda.
@@ -517,7 +500,7 @@ struct ServerEditorView: View {
             case .done where model.fingerprintRefusal != nil:
                 SecondaryButton(title: "Geri") { model.cancelScan() }.keyboardShortcut(.defaultAction)
             case .done:
-                SecondaryButton(title: "Geri") { model.cancelScan() }.keyboardShortcut(.cancelAction)
+                SecondaryButton(title: "Geri") { model.cancelScan() }
                 MainButton(title: "Devam et", enabled: !model.saving) { model.approveFingerprint() }
                     .keyboardShortcut(.defaultAction)
             case .idle:
@@ -561,7 +544,7 @@ struct ServerEditorView: View {
             RowDivider(inset: 0)
             HStack {
                 if !model.isNew {
-                    Button("Sil…") { model.confirmingDelete = true }
+                    Button("Sil…") { model.askDelete() }
                         .buttonStyle(.action)
                         .disabled(model.saving)
                 }
@@ -570,7 +553,6 @@ struct ServerEditorView: View {
                 }
                 Spacer()
                 SecondaryButton(title: "Vazgeç") { model.close() }
-                    .keyboardShortcut(.cancelAction)
                 MainButton(title: model.isNew ? "Kaydet ve dene" : "Kaydet", enabled: !model.saving) { model.save() }
                     .keyboardShortcut(.defaultAction)
             }

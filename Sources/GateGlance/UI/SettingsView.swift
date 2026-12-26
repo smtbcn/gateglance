@@ -1,7 +1,7 @@
 import GateGlanceCore
 import SwiftUI
 
-/// Ayarlar penceresi: panelle aynı gruplu düzen.
+/// Ayarlar ekranı: panelle aynı gruplu düzen; taşarsa kayar.
 struct SettingsView: View {
     @ObservedObject var settings: Settings
     @ObservedObject var loginItem: LoginItem
@@ -9,8 +9,18 @@ struct SettingsView: View {
     @ObservedObject var ssh: SSHModel
 
     var body: some View {
+        ScrollView { content }
+            .task {
+                await model.loadHelperInfo()
+                await ssh.refreshConnector()
+            }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: Space.l) {
-            WindowHeader(title: "Ayarlar", subtitle: "Başlangıç, bildirim, yardımcı ve terminal bağlantısı.", systemImage: "gearshape.fill", tone: .neutral)
+            Text("Başlangıç, bildirim, yardımcı ve terminal bağlantısı.")
+                .font(.body13)
+                .foregroundStyle(Color.secondaryText)
 
             PanelGroup(title: "Genel") {
                 SwitchRow(
@@ -53,13 +63,8 @@ struct SettingsView: View {
                 .foregroundStyle(Color.secondaryText)
                 .padding(.leading, Space.xs)
         }
-        .padding(Space.xxl)
-        .frame(width: Metrics.windowWidth)
-        .background(Color.canvas)
-        .task {
-            await model.loadHelperInfo()
-            await ssh.refreshConnector()
-        }
+        .padding(Space.xl)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: Terminal bağlantısı

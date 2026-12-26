@@ -28,9 +28,14 @@ enum Radius {
     static let xl: CGFloat = 16
 }
 
-/// Ölçüler. Eski adlar korunur (sunucu penceresi bunları kullanır); yeni bileşenler `Space` ve `Radius` kullanır.
+/// Ölçüler. Eski adlar korunur; yeni bileşenler `Space` ve `Radius` kullanır.
 enum Metrics {
-    static let panelWidth: CGFloat = 360
+    /// Panel penceresinin tercih edilen ölçüsü; ekrana sığmıyorsa küçülür.
+    static let panelSize = CGSize(width: 760, height: 520)
+    /// Sol sütun: VPN ve sunucu listesi.
+    static let sidebarWidth: CGFloat = 280
+    /// Sağ sütunun üstündeki başlık çubuğu.
+    static let headerHeight: CGFloat = 48
     static let outerPadding: CGFloat = Space.l
     static let cardPadding: CGFloat = Space.m
     static let radius: CGFloat = Radius.l
@@ -41,8 +46,6 @@ enum Metrics {
     static let sectionSpacing: CGFloat = Space.m
     /// Durum kartındaki büyük simge.
     static let statusIcon: CGFloat = 48
-    /// Pencere içerik genişliği.
-    static let windowWidth: CGFloat = 460
 }
 
 // MARK: Renkler

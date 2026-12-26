@@ -13,127 +13,121 @@ extension SnapshotMode {
 
     static func writeAddFlow(profiles: [ProfileEntry], appearance: NSAppearance, background _: Color, out: (String) -> URL) {
         let background = Color.canvas
-        let choices = profiles.map { SSHEditorModel.VPNChoice(id: $0.id, name: $0.profile.name) }
+        let off = VPNModel(service: FakeVPNService(scenario: .success, timings: .zero), entries: profiles, status: .off)
         let samples = PreviewSSHSamples.entries()
 
-        func editor(ssh: SSHModel, paste: String? = nil) -> SSHEditorModel {
-            let model = SSHEditorModel(ssh: ssh, entry: nil, vpnProfiles: choices)
+        /// Yeni sunucu formu panelin gezgininde açılır; model gezginin kendi modelidir.
+        func editor(ssh: SSHModel, paste: String? = nil) -> (PanelNavigator, SSHEditorModel) {
+            let navigator = PanelNavigator(vpn: off, ssh: ssh)
+            navigator.showServerEditor(for: nil)
+            guard let model = navigator.serverEditor else { fatalError("sunucu formu açılmadı") }
             if let paste {
                 model.readPasteboard = { paste }
                 model.pasteFromPasteboard()
             }
-            return model
+            return (navigator, model)
         }
-        func draw(_ name: String, _ model: SSHEditorModel, ssh: SSHModel) {
-            write(ServerEditorView(model: model, ssh: ssh, maxContentHeight: nil).background(background), appearance: appearance, to: out(name))
-        }
-        func size(_ name: String, _ model: SSHEditorModel, ssh: SSHModel) {
-            let controller = NSHostingController(rootView: ServerEditorView(model: model, ssh: ssh, maxContentHeight: nil))
-            controller.sizingOptions = [.preferredContentSize]
-            let fitting = controller.view.fittingSize
-            if fitting.height > 560 { failures.append("\(name): pencere yüksekliği \(Int(fitting.height)) > 560") }
+        func draw(_ name: String, _ navigator: PanelNavigator) {
+            write(panelView(navigator: navigator).background(background), appearance: appearance, to: out(name))
         }
 
         // Seçim adımı.
         let chooserSSH = sshModel([])
-        let chooser = editor(ssh: chooserSSH)
-        draw("sunucu-ekle-secim", chooser, ssh: chooserSSH)
-        size("sunucu-ekle-secim", chooser, ssh: chooserSSH)
+        let (chooserNav, chooser) = editor(ssh: chooserSSH)
+        draw("sunucu-ekle-secim", chooserNav)
 
         let typingSSH = sshModel([])
-        let typing = editor(ssh: typingSSH)
+        let (typingNav, typing) = editor(ssh: typingSSH)
         typing.choosePaste()
-        draw("sunucu-ekle-secim-yapistir", typing, ssh: typingSSH)
+        draw("sunucu-ekle-secim-yapistir", typingNav)
 
         // Yapıştır: tam bilgi, eksik bilgi.
         let fullSSH = sshModel([])
-        let full = editor(ssh: fullSSH, paste: "IP: 10.20.30.40\nKullanıcı: deneme\nŞifre: gizli-sifre")
-        draw("sunucu-ekle-yapistir-ozet", full, ssh: fullSSH)
-        size("sunucu-ekle-yapistir-ozet", full, ssh: fullSSH)
+        let (fullNav, full) = editor(ssh: fullSSH, paste: "IP: 10.20.30.40\nKullanıcı: deneme\nŞifre: gizli-sifre")
+        draw("sunucu-ekle-yapistir-ozet", fullNav)
 
         let partialSSH = sshModel([])
-        let partial = editor(ssh: partialSSH, paste: "Sunucu: sunucu3.example.com")
-        draw("sunucu-ekle-yapistir-eksik", partial, ssh: partialSSH)
+        let (partialNav, partial) = editor(ssh: partialSSH, paste: "Sunucu: sunucu3.example.com")
+        draw("sunucu-ekle-yapistir-eksik", partialNav)
 
         // Elle: boş form, anahtarlı form, açık anahtar uyarısı, Gelişmiş açık.
         let manualSSH = sshModel([])
-        let manual = editor(ssh: manualSSH)
+        let (manualNav, manual) = editor(ssh: manualSSH)
         manual.startManually()
         manual.form = SSHFormDraft(alias: "sunucu3", host: "sunucu3.example.com", port: "22", username: "deneme")
-        draw("sunucu-ekle-form", manual, ssh: manualSSH)
-        size("sunucu-ekle-form", manual, ssh: manualSSH)
+        draw("sunucu-ekle-form", manualNav)
 
         manual.advancedOpen = true
-        draw("sunucu-ekle-form-gelismis", manual, ssh: manualSSH)
+        draw("sunucu-ekle-form-gelismis", manualNav)
 
-        let keyed = editor(ssh: manualSSH)
+        let (keyedNav, keyed) = editor(ssh: manualSSH)
         keyed.startManually()
         keyed.form = SSHFormDraft(alias: "sunucu3", host: "sunucu3.example.com", port: "22", username: "deneme")
         keyed.selectAuthKind(.privateKey)
         keyed.loadedKey = SSHEditorModel.LoadedKey(fileName: "id_ed25519", secret: Secret("ornek"))
-        draw("sunucu-ekle-form-anahtar", keyed, ssh: manualSSH)
+        draw("sunucu-ekle-form-anahtar", keyedNav)
 
-        let publicKey = editor(ssh: manualSSH)
+        let (publicKeyNav, publicKey) = editor(ssh: manualSSH)
         publicKey.startManually()
         publicKey.form = SSHFormDraft(alias: "sunucu3", host: "sunucu3.example.com", port: "22", username: "deneme")
         publicKey.selectAuthKind(.privateKey)
         publicKey.errors[.privateKey] = SSHKeyFileCheck.publicKey.message
         publicKey.publicKeyPeer = "/ornek/.ssh/id_ed25519"
-        draw("sunucu-ekle-form-acik-anahtar", publicKey, ssh: manualSSH)
+        draw("sunucu-ekle-form-acik-anahtar", publicKeyNav)
 
-        let shadow = editor(ssh: manualSSH)
+        let (shadowNav, shadow) = editor(ssh: manualSSH)
         shadow.startManually()
         shadow.form = SSHFormDraft(alias: "web-1", host: "web.example.com", port: "22", username: "deneme")
         shadow.formNotice = nil
-        draw("sunucu-ekle-form-ad-uyarisi", shadow, ssh: manualSSH)
+        draw("sunucu-ekle-form-ad-uyarisi", shadowNav)
 
         // Parmak izi: ilk bağlanış, gerçek akışla (yapıştır → Devam → tara).
         let flowSSH = sshModel([])
-        let flow = editor(ssh: flowSSH, paste: "IP: 10.20.30.40\nKullanıcı: deneme\nŞifre: gizli-sifre")
+        let (flowNav, flow) = editor(ssh: flowSSH, paste: "IP: 10.20.30.40\nKullanıcı: deneme\nŞifre: gizli-sifre")
         flow.save()
         spin(1.2)
-        draw("sunucu-ekle-parmak-izi", flow, ssh: flowSSH)
-        size("sunucu-ekle-parmak-izi", flow, ssh: flowSSH)
+        draw("sunucu-ekle-parmak-izi", flowNav)
         if flow.step != .fingerprint { failures.append("parmak izi adımı açılmadı: \(flow.step)") }
 
         // Onaydan sonra kayıt, deneme ve sonuç adımı.
         flow.approveFingerprint()
         spin(1.5)
-        draw("sunucu-ekle-sonuc", flow, ssh: flowSSH)
-        size("sunucu-ekle-sonuc", flow, ssh: flowSSH)
+        draw("sunucu-ekle-sonuc", flowNav)
         if flow.step != .result { failures.append("sonuç adımı açılmadı: \(flow.step)") }
 
         // Metindeki parmak izi sunucununkiyle uyuşmuyor: kaydedilmez.
         let refusedSSH = sshModel([])
-        let refused = editor(ssh: refusedSSH, paste: "IP: 10.20.30.41\nKullanıcı: deneme\nŞifre: gizli-sifre\n\(wrongFingerprint)")
+        let (refusedNav, refused) = editor(ssh: refusedSSH, paste: "IP: 10.20.30.41\nKullanıcı: deneme\nŞifre: gizli-sifre\n\(wrongFingerprint)")
         refused.save()
         spin(1.2)
-        draw("sunucu-ekle-parmak-izi-uyusmuyor", refused, ssh: refusedSSH)
+        draw("sunucu-ekle-parmak-izi-uyusmuyor", refusedNav)
         if refused.fingerprintRefusal == nil { failures.append("uyuşmayan parmak izi reddedilmedi") }
 
         // Metindeki parmak izi sunucununkiyle aynı: soru sorulmadan kaydedilir.
         let matchSSH = sshModel([])
         let known = PreviewSSHSamples.scannedKeys[0].fingerprint
-        let matched = editor(ssh: matchSSH, paste: "IP: 10.20.30.42\nKullanıcı: deneme\nŞifre: gizli-sifre\n\(known)")
+        let (matchedNav, matched) = editor(ssh: matchSSH, paste: "IP: 10.20.30.42\nKullanıcı: deneme\nŞifre: gizli-sifre\n\(known)")
         matched.save()
         spin(1.6)
         if matched.step != .result { failures.append("eşleşen parmak izinde soru çıktı: \(matched.step)") }
 
         // Parmak izi: alınıyor ve hata (var olan sunucu: değişmiş anahtar eskisi gibi).
         let changedSSH = sshModel(samples)
-        let changed = SSHEditorModel(ssh: changedSSH, entry: samples[1], vpnProfiles: choices)
+        let changedNav = PanelNavigator(vpn: off, ssh: changedSSH)
+        changedNav.showServerEditor(for: samples[1].id)
+        guard let changed = changedNav.serverEditor else { return }
         let keys = PreviewSSHSamples.scannedKeys
         changed.scan = .done(keys, SSHHostKeyComparison.compare(stored: samples[1].server.hostKeys, scanned: keys))
         changed.step = .fingerprint
-        draw("sunucu-ekle-parmak-izi-degisti", changed, ssh: changedSSH)
+        draw("sunucu-ekle-parmak-izi-degisti", changedNav)
 
-        writeImportStates(appearance: appearance, background: background, out: out)
-        writeResultStates(appearance: appearance, background: background, out: out)
+        writeImportStates(vpn: off, appearance: appearance, background: background, out: out)
+        writeResultStates(vpn: off, appearance: appearance, background: background, out: out)
     }
 
     // MARK: İçe aktarma
 
-    private static func writeImportStates(appearance: NSAppearance, background: Color, out: (String) -> URL) {
+    private static func writeImportStates(vpn: VPNModel, appearance: NSAppearance, background: Color, out: (String) -> URL) {
         let keys = PreviewSSHSamples.scannedKeys
         let candidates = PreviewSSHImporter.samples
         func row(_ index: Int, selected: Bool, key: SSHImportKeyState = .notChecked, password: String = "", availability: SSHImportModel.Availability = .selectable, error: String? = nil) -> SSHImportModel.Row {
@@ -147,7 +141,7 @@ extension SnapshotMode {
         func draw(_ name: String, rows: [SSHImportModel.Row], mode: SSHMode = .passwordless, step: SSHImportModel.Step = .list, problem: String? = nil) {
             let ssh = sshModel([])
             let model = SSHImportModel(ssh: ssh, step: step, rows: rows, mode: mode, problem: problem)
-            write(ServerImportView(model: model, ssh: ssh, maxListHeight: nil).background(background), appearance: appearance, to: out(name))
+            write(panelView(navigator: importNavigator(vpn: vpn, ssh: ssh, model: model)).background(background), appearance: appearance, to: out(name))
         }
 
         draw("ice-aktar-liste", rows: [
@@ -177,15 +171,22 @@ extension SnapshotMode {
 
     // MARK: Sonuç adımı
 
-    private static func writeResultStates(appearance: NSAppearance, background: Color, out: (String) -> URL) {
+    private static func writeResultStates(vpn: VPNModel, appearance: NSAppearance, background: Color, out: (String) -> URL) {
         let entry = PreviewSSHSamples.entries()[0]
         let second = PreviewSSHSamples.entries()[1]
         func draw(_ name: String, entries: [SSHServerEntry], connector: SSHConnectorStatus, results: [UUID: SSHTryResult], trying: Set<UUID> = [], failures: [(name: String, reason: String)] = [], connectorError: String? = nil) {
             let ssh = sshModel(entries, connector: connector, connectorError: connectorError, tryResults: results, trying: trying)
-            write(
-                ServerResultView(ssh: ssh, ids: entries.map(\.id), failures: failures, back: {}, done: {}).background(background),
-                appearance: appearance, to: out(name)
-            )
+            // Sonuç adımı içe aktarma ekranında da aynıdır; eklenen sunucular satırların `addedID`'sinden gelir.
+            let rows = entries.map { entry -> SSHImportModel.Row in
+                var row = SSHImportModel.Row(
+                    candidate: SSHImportCandidate(name: entry.server.alias, host: entry.server.host, user: entry.server.username),
+                    availability: .added, alias: entry.server.alias
+                )
+                row.addedID = entry.id
+                return row
+            }
+            let model = SSHImportModel(ssh: ssh, step: .result, rows: rows, failures: failures)
+            write(panelView(navigator: importNavigator(vpn: vpn, ssh: ssh, model: model)).background(background), appearance: appearance, to: out(name))
         }
         draw("sonuc-calisiyor-kurulu-degil", entries: [entry], connector: .notInstalled, results: [entry.id: .working])
         draw("sonuc-calisiyor-kurulu", entries: [entry], connector: .installed, results: [entry.id: .working])
@@ -200,5 +201,14 @@ extension SnapshotMode {
             "sonuc-kurulum-hatasi", entries: [entry], connector: .notInstalled, results: [entry.id: .working],
             connectorError: SSHPresentation.failureText(SSHConnectorSample.failure, action: .installConnector)
         )
+    }
+}
+
+extension SnapshotMode {
+    /// Hazır içe aktarma modeliyle açılmış panel gezgini (anlık görüntü için).
+    static func importNavigator(vpn: VPNModel, ssh: SSHModel, model: SSHImportModel) -> PanelNavigator {
+        let navigator = PanelNavigator(vpn: vpn, ssh: ssh)
+        navigator.showPreparedImporter(model)
+        return navigator
     }
 }

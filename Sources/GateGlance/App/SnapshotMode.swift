@@ -2,8 +2,9 @@ import AppKit
 import SwiftUI
 import GateGlanceCore
 
-/// `GateGlance --snapshot <dizin>`: panel, profil ve sunucu pencereleri, ayarlar ve menü çubuğu simgelerini
-/// açık ve koyu temada PNG olarak yazar. Sahte hizmet kullanılır; bildirim izni istenmez.
+/// `GateGlance --snapshot <dizin>`: tek geniş panelin (760x520) her ekranını (VPN ve sunucu ayrıntıları, formlar, içe aktarma,
+/// sonuç, ayarlar, soru kartları) ve menü çubuğu simgelerini açık ve koyu temada PNG olarak yazar. Sahte hizmet kullanılır;
+/// bildirim izni istenmez.
 /// Not: sistem malzemeleri (blur) ekran dışında çizilemediği için arka planlar düz renkle taklit edilir.
 @MainActor
 enum SnapshotMode {
@@ -32,6 +33,27 @@ enum SnapshotMode {
         var servers: [SSHServerEntry]?
         /// Kart içindeki kehribar uyarı satırı (dış VPN de açık).
         var alongside: String?
+    }
+
+    private static let previewSettings = Settings(defaults: UserDefaults(suiteName: "com.smtbcn.gateglance.snapshot") ?? .standard)
+    private static let previewLoginItem = LoginItem()
+
+    /// Panelin tamamı (760x520) hazır bir gezginle.
+    static func panelView(
+        navigator: PanelNavigator, settings: Settings? = nil, loginItem: LoginItem? = nil
+    ) -> some View {
+        PanelRootView(navigator: navigator, settings: settings ?? previewSettings, loginItem: loginItem ?? previewLoginItem)
+            .frame(width: Metrics.panelSize.width, height: Metrics.panelSize.height)
+    }
+
+    /// Panelin tamamı; `configure` ile gezgin istenen ekrana getirilir (form, ayarlar, soru kartı).
+    static func panelView(
+        vpn: VPNModel, ssh: SSHModel, settings: Settings? = nil, loginItem: LoginItem? = nil,
+        configure: (PanelNavigator) -> Void = { _ in }
+    ) -> some View {
+        let navigator = PanelNavigator(vpn: vpn, ssh: ssh)
+        configure(navigator)
+        return panelView(navigator: navigator, settings: settings, loginItem: loginItem)
     }
 
     static func run(directory: String) {
@@ -106,52 +128,24 @@ enum SnapshotMode {
                 if let index = item.pendingSwitchIndex { model.pendingSwitch = item.entries[index].id }
                 let ssh = sshModel(item.servers ?? PreviewSSHSamples.entries(), simulated: item.simulated)
                 write(
-                    PanelView(model: model, ssh: ssh, actions: PanelActions()).background(background),
+                    SnapshotMode.panelView(vpn: model, ssh: ssh).background(background),
                     appearance: appearance,
                     to: outputURL.appendingPathComponent("panel-\(item.name)-\(suffix).png")
                 )
             }
 
-            // Profil penceresi: boş, hatalı ve kayıtlı şifreli düzenleme.
-            let vpn = VPNModel(service: service, entries: two, status: .off)
-            let empty = ProfileEditorModel(vpn: vpn, entry: nil)
-            write(ProfileEditorView(model: empty).background(background), appearance: appearance,
-                  to: outputURL.appendingPathComponent("profil-bos-\(suffix).png"))
+            writeProfileForms(two: two, service: service, appearance: appearance, background: background, suffix: suffix, output: outputURL)
 
-            let invalid = ProfileEditorModel(vpn: vpn, entry: nil)
-            invalid.prepareInvalidPreview(
-                ProfileDraft(name: "Ofis VPN", host: "-o ProxyCommand=x", port: "99999", username: "deneme#1",
-                             trustedCerts: "abc123", realm: "", probeAddress: "10.0.0.1"),
-                password: ""
-            )
-            write(ProfileEditorView(model: invalid).background(background), appearance: appearance,
-                  to: outputURL.appendingPathComponent("profil-hatali-\(suffix).png"))
-
-            let existing = ProfileEditorModel(vpn: vpn, entry: two[0])
-            write(ProfileEditorView(model: existing).background(background), appearance: appearance,
-                  to: outputURL.appendingPathComponent("profil-kayitli-\(suffix).png"))
-
-            var advancedProfile = two[0]
-            advancedProfile.profile.realm = "kurumsal"
-            advancedProfile.profile.probeAddress = "10.0.0.1:443"
-            write(ProfileEditorView(model: ProfileEditorModel(vpn: vpn, entry: advancedProfile)).background(background), appearance: appearance,
-                  to: outputURL.appendingPathComponent("profil-gelismis-\(suffix).png"))
-
-            let denied = ProfileEditorModel(vpn: vpn, entry: two[0])
-            denied.formError = ProfileChangePolicy.deniedMessage
-            write(ProfileEditorView(model: denied).background(background), appearance: appearance,
-                  to: outputURL.appendingPathComponent("profil-onay-reddedildi-\(suffix).png"))
-
+            // Ayarlar: yardımcı yok, kurulu, anahtar dosyada.
             let plainSSH = sshModel([], connector: .notInstalled)
-            write(SettingsView(settings: settings, loginItem: loginItem, model: vpn, ssh: plainSSH).background(background), appearance: appearance,
-                  to: outputURL.appendingPathComponent("ayarlar-\(suffix).png"))
-            let installed = VPNModel(service: service, entries: two, status: .off, helperInfo: HelperInfo(vaultKey: .secureEnclave), helperInstalled: true)
-            write(SettingsView(settings: settings, loginItem: loginItem, model: installed, ssh: plainSSH).background(background), appearance: appearance,
-                  to: outputURL.appendingPathComponent("ayarlar-yardimci-\(suffix).png"))
-
-            let fileKey = VPNModel(service: service, entries: two, status: .off, helperInfo: HelperInfo(vaultKey: .file), helperInstalled: true)
-            write(SettingsView(settings: settings, loginItem: loginItem, model: fileKey, ssh: plainSSH).background(background), appearance: appearance,
-                  to: outputURL.appendingPathComponent("ayarlar-anahtar-dosyada-\(suffix).png"))
+            let vpn = VPNModel(service: service, entries: two, status: .off)
+            func settingsShot(_ name: String, _ model: VPNModel) {
+                write(panelView(vpn: model, ssh: plainSSH, settings: settings, loginItem: loginItem) { $0.showSettings() }.background(background),
+                      appearance: appearance, to: outputURL.appendingPathComponent("\(name)-\(suffix).png"))
+            }
+            settingsShot("ayarlar", vpn)
+            settingsShot("ayarlar-yardimci", VPNModel(service: service, entries: two, status: .off, helperInfo: HelperInfo(vaultKey: .secureEnclave), helperInstalled: true))
+            settingsShot("ayarlar-anahtar-dosyada", VPNModel(service: service, entries: two, status: .off, helperInfo: HelperInfo(vaultKey: .file), helperInstalled: true))
 
             writeMenuBar(appearance: appearance, dark: dark, to: outputURL.appendingPathComponent("menubar-\(suffix).png"))
 
@@ -162,7 +156,7 @@ enum SnapshotMode {
         }
 
         writeContactSheet(directory: outputURL)
-        verifyEditorSizing()
+        verifyPanelPlacement()
         verifyStatusItem()
         verifyMeter()
         print("Anlık görüntüler yazıldı: \(outputURL.path)")
@@ -213,7 +207,7 @@ enum SnapshotMode {
             ("Hata: yanlış şifre", "panel-yanlis-sifre"), ("Kopma", "panel-koptu"), ("Dışarıdan açık", "panel-disaridan"),
             ("Sertifika değişti", "panel-sertifika"), ("Bağlı + dış VPN uyarısı", "panel-acik-dis-vpn"), ("İlk açılış (boş)", "panel-bos"),
             ("Yalnız VPN", "panel-yalniz-vpn"), ("VPN + 3 sunucu", "panel-vpn-3-sunucu"),
-            ("Profil penceresi", "profil-kayitli"), ("Ayarlar", "ayarlar"),
+            ("Profil formu", "profil-kayitli"), ("Ayarlar", "ayarlar"),
         ]
         let gap: CGFloat = 24, label: CGFloat = 26, columns = 2
         struct Tile { let title: String; let light: NSImage; let dark: NSImage }
@@ -393,13 +387,59 @@ enum SnapshotMode {
         print("Sayaç: panel kapandı, sayaç=\(model.traffic == nil ? "yok" : "var")")
     }
 
+    // MARK: Profil formları
+
+    /// Profil formu: boş, hatalı, kayıtlı, gelişmiş alanlar açık ve onayı reddedilmiş; hepsi panelin sağ sütununda.
+    private static func writeProfileForms(
+        two: [ProfileEntry], service: FakeVPNService, appearance: NSAppearance, background: Color, suffix: String, output: URL
+    ) {
+        func shot(_ name: String, entries: [ProfileEntry] = two, editing id: UUID?, _ configure: (ProfileEditorModel) -> Void = { _ in }) {
+            let vpn = VPNModel(service: service, entries: entries, status: .off)
+            let view = panelView(vpn: vpn, ssh: sshModel(PreviewSSHSamples.entries())) { navigator in
+                navigator.showProfileEditor(for: id)
+                if let model = navigator.profileEditor { configure(model) }
+            }
+            write(view.background(background), appearance: appearance, to: output.appendingPathComponent("\(name)-\(suffix).png"))
+        }
+        shot("profil-bos", editing: nil)
+        shot("profil-hatali", editing: nil) { model in
+            model.prepareInvalidPreview(
+                ProfileDraft(name: "Ofis VPN", host: "-o ProxyCommand=x", port: "99999", username: "deneme#1",
+                             trustedCerts: "abc123", realm: "", probeAddress: "10.0.0.1"),
+                password: ""
+            )
+        }
+        shot("profil-kayitli", editing: two[0].id)
+        var advanced = two
+        advanced[0].profile.realm = "kurumsal"
+        advanced[0].profile.probeAddress = "10.0.0.1:443"
+        shot("profil-gelismis", entries: advanced, editing: two[0].id)
+        shot("profil-onay-reddedildi", editing: two[0].id) { $0.formError = ProfileChangePolicy.deniedMessage }
+    }
+
+    // MARK: Panel yerleşimi
+
+    /// Panel konumu: simgenin altında ortalı, ekran kenarında kıstırılmış, küçük ekranda küçülmüş.
+    private static func verifyPanelPlacement() {
+        let visible = NSRect(x: 0, y: 59, width: 1920, height: 990)
+        let icon = NSRect(x: 1106, y: 1050, width: 34, height: 30)
+        let normal = PanelController.frame(anchor: icon, visible: visible)
+        if normal.size != Metrics.panelSize { failures.append("panel yerleşimi: boyut \(normal.size)") }
+        if abs(normal.midX - icon.midX) > 0.5 || normal.maxY > icon.minY { failures.append("panel yerleşimi: simgenin altında ortalı değil \(normal)") }
+        let edge = PanelController.frame(anchor: NSRect(x: 1890, y: 1050, width: 34, height: 30), visible: visible)
+        if edge.maxX > visible.maxX - 8 + 0.5 { failures.append("panel yerleşimi: sağ kenardan taştı \(edge)") }
+        let small = PanelController.frame(anchor: icon, visible: NSRect(x: 0, y: 0, width: 700, height: 480))
+        if small.width > 700 - 16 + 0.5 || small.height > 480 - 16 + 0.5 { failures.append("panel yerleşimi: küçük ekrana sığmadı \(small)") }
+        print("Panel yerleşimi: normal=\(NSStringFromRect(normal)) kenar=\(NSStringFromRect(edge)) küçük=\(NSStringFromRect(small))")
+    }
+
     // MARK: Gerçek pencere denetimi
 
-    /// Durum çubuğu öğesini gerçekten oluşturup penceresinin konumunu ve popover açılışını yazar.
+    /// Durum çubuğu öğesini gerçekten oluşturup penceresinin konumunu ve simgesini yazar.
     private static func verifyStatusItem() {
         let service = FakeVPNService(scenario: .success, timings: .zero)
         let model = VPNModel(service: service, entries: sampleEntries(count: 2), status: .off)
-        let controller = MenuBarController(model: model, ssh: sshModel(PreviewSSHSamples.entries()))
+        let controller = MenuBarController(model: model)
         defer { controller.remove() }
         settle()
         guard let window = controller.button?.window else {
@@ -407,12 +447,5 @@ enum SnapshotMode {
             return
         }
         print("Durum çubuğu öğesi: görünür=\(window.isVisible) seviye=\(window.level.rawValue) çerçeve=\(NSStringFromRect(window.frame)) görsel=\(controller.button?.image.map { NSStringFromSize($0.size) } ?? "yok") şablon=\(controller.button?.image?.isTemplate ?? false) etiket=\(controller.button?.accessibilityLabel() ?? "yok")")
-
-        controller.showPopover()
-        settle()
-        print("Popover: açık=\(controller.isPopoverShown)")
-        controller.closePopover()
-        settle()
-        print("Popover kapandıktan sonra: açık=\(controller.isPopoverShown)")
     }
 }

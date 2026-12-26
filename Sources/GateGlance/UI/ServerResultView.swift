@@ -1,7 +1,7 @@
 import GateGlanceCore
 import SwiftUI
 
-/// Ekleme bittikten sonra aynı pencerede sonuç adımı: kaydedilenler, "Bağlantıyı dene" sonucu (tek satır) ve terminal
+/// Ekleme bittikten sonra aynı ekranda sonuç adımı: kaydedilenler, "Bağlantıyı dene" sonucu (tek satır) ve terminal
 /// bağlantısı. Ana düğme sırayla: Yeniden dene (deneme başarısızsa), Kur (terminal bağlantısı kurulu değilse), Bitti.
 struct ServerResultView: View {
     @ObservedObject var ssh: SSHModel
@@ -30,6 +30,7 @@ struct ServerResultView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            ScrollView {
             VStack(alignment: .leading, spacing: Space.l) {
                 StepHeader(titles: ["Kaydet", "Dene", "Terminale bağla"], current: min(stepIndex, 2), failed: anyFailed && !anyTrying && stepIndex == 1)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -49,11 +50,11 @@ struct ServerResultView: View {
             .padding(.horizontal, 20)
             .padding(.top, 20)
             .padding(.bottom, 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            }
             RowDivider(inset: 0)
             buttons
         }
-        .frame(width: 480)
-        .background(Color.canvas)
     }
 
     private func resultRow(_ id: UUID) -> some View {
@@ -93,7 +94,8 @@ struct ServerResultView: View {
 
     private var firstFailedID: UUID? { ids.first { ssh.tryResults[$0]?.isSuccess == false } }
 
-    /// Her adımda tek ana düğme: deneme başarısızsa "Bilgileri düzelt" (kayıtlı sunucunun formu dolu açılır),
+    /// Her adımda tek ana düğme: deneme başarısızsa "Bilgileri düzelt" (kayıtlı sunucunun formu dolu açılır; panel formu
+    /// yenisiyle değiştirir, ardından gelen `done` eski formun çağrısı olduğundan yeni ekranı kapatmaz),
     /// terminal bağlantısı yoksa "Kur", yoksa "Bitti".
     private var buttons: some View {
         HStack(spacing: Space.s) {

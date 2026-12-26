@@ -1,9 +1,9 @@
 import Foundation
 import GateGlanceCore
 
-/// "Sunucuları içe aktar" penceresinin durumu. `~/.ssh` yalnız pencere açılınca (kullanıcı eylemi) okunur; parmak izi taraması
+/// "Sunucuları içe aktar" ekranının durumu. `~/.ssh` yalnız ekran açılınca (kullanıcı eylemi) okunur; parmak izi taraması
 /// yalnız kutucuğu işaretlenen satır için yapılır; anahtar içeriği yalnız "Ekle" ile okunur ve doğrudan kasaya gider.
-/// Şifre ve parola yalnız bu nesnede ve pencere açıkken durur.
+/// Şifre ve parola yalnız bu nesnede ve ekran açıkken durur.
 @MainActor
 final class SSHImportModel: ObservableObject {
     enum Step: Equatable { case loading, list, result }
@@ -69,8 +69,9 @@ final class SSHImportModel: ObservableObject {
     }
 
     /// Anlık görüntü için hazır durum.
-    init(ssh: SSHModel, step: Step, rows: [Row], mode: SSHMode = .passwordless, problem: String? = nil) {
+    init(ssh: SSHModel, step: Step, rows: [Row], mode: SSHMode = .passwordless, problem: String? = nil, failures: [(name: String, reason: String)] = []) {
         self.ssh = ssh
+        self.failures = failures
         importer = ssh.importer
         self.step = step
         self.rows = rows
@@ -85,6 +86,8 @@ final class SSHImportModel: ObservableObject {
     var waitingSentence: String? { rows.compactMap { $0.waiting(mode: mode) }.first }
     var addedIDs: [UUID] { rows.compactMap(\.addedID) }
     var hasUnsavedChanges: Bool { step == .list && selectedCount > 0 }
+    /// Ekleme sürüyor ya da sonuç adımında; sunucu anahtarı değişince ekran bölünmez.
+    var hasWorkInProgress: Bool { adding || step == .result }
 
     // MARK: Okuma
 

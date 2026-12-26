@@ -3,7 +3,7 @@ import Foundation
 import GateGlanceCore
 import GateGlanceSSH
 
-/// Sunucular grubunun, sunucu penceresinin ve "Terminal bağlantısı" ayarının tek gerçek kaynağı.
+/// Sunucu listesinin, sunucu formunun ve "Terminal bağlantısı" ayarının tek gerçek kaynağı.
 /// `loginSecret` burada çağrılmaz: sırrı yalnız oturum katmanı ana bağlantıyı açarken ister.
 @MainActor
 final class SSHModel: ObservableObject {
@@ -38,7 +38,7 @@ final class SSHModel: ObservableObject {
     @Published private(set) var trying: Set<UUID> = []
     /// Bu Mac'in ssh kayıtlarını okuyan hizmet (ev klasörü enjekte edilmiştir). nil: içe aktarma yok.
     var importer: SSHImportService?
-    /// İçe aktarma penceresini açar.
+    /// İçe aktarma ekranını açar.
     var openImport: () -> Void = {}
 
     /// nil: yeni sunucu.
@@ -49,7 +49,7 @@ final class SSHModel: ObservableObject {
 
     /// "Yeniden dene" için: yardımcıya yeniden bağlanıp listeyi yeniler (VPN ile aynı bağlantı). Takılı değilse yalnız liste okunur.
     var retryConnection: (() -> Void)?
-    /// Bir sunucunun anahtarı değişti: sunucu penceresi açılıp "Anahtarı al" akışı başlatılır. Aynı durum için bir kez çağrılır.
+    /// Bir sunucunun anahtarı değişti: panelde sunucunun formu açılıp "Anahtarı al" akışı başlatılır. Aynı durum için bir kez çağrılır.
     var onHostKeyChanged: (UUID) -> Void = { _ in }
 
     private var streamTask: Task<Void, Never>?
@@ -180,12 +180,14 @@ final class SSHModel: ObservableObject {
     }
 
     /// Panel açılınca ve kapanınca çağrılır. Açılışta liste yenilenir (zamanlayıcı yok); kapanınca satır uyarıları atılır.
-    func setPanelVisible(_ visible: Bool) {
+    /// Panel sonuç adımında kapandıysa o sunucuların deneme sonuçları (`keepingResultsFor`) yeniden açılınca da görünür.
+    func setPanelVisible(_ visible: Bool, keepingResultsFor keep: Set<UUID> = []) {
         if visible {
             Task { await reload() }
         } else {
             if !rowNotices.isEmpty { rowNotices = [:] }
-            if !tryResults.isEmpty { tryResults = [:] }
+            let kept = tryResults.filter { keep.contains($0.key) }
+            if kept.count != tryResults.count { tryResults = kept }
         }
     }
 
@@ -242,9 +244,9 @@ final class SSHModel: ObservableObject {
         }
     }
 
-    // MARK: Pencere eylemleri
+    // MARK: Form eylemleri
 
-    /// Kayıt başarısızsa hatayı çağırana fırlatır (pencere türüne göre gösterir). Başarıda liste yenilenir.
+    /// Kayıt başarısızsa hatayı çağırana fırlatır (ekran türüne göre gösterir). Başarıda liste yenilenir.
     func save(_ server: SSHServer, credentials: SSHCredentialChanges) async throws {
         try await servers.saveServer(server, credentials: credentials)
         await reload()

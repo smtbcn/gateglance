@@ -1,6 +1,6 @@
 import SwiftUI
 
-// Sunucu penceresinin (ekle, içe aktar, sonuç) ortak parçaları.
+// Sunucu ekranlarının (ekle, içe aktar, sonuç) ortak parçaları.
 
 extension View {
     /// Giriş alanı: görünür yüzey ve ince kenar. Alanın kendi çerçevesi kapalıdır (`.plain`).

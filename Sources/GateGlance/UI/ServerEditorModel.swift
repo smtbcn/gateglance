@@ -2,7 +2,7 @@ import AppKit
 import GateGlanceCore
 import SwiftUI
 
-/// Sunucu penceresinin durumu. Şifre, parola ve anahtar yalnız bu nesnede ve yalnız pencere açıkken durur;
+/// Sunucu formunun durumu. Şifre, parola ve anahtar yalnız bu nesnede ve yalnız form açıkken durur;
 /// kayıtta `Secret`'a alınıp alanlar boşaltılır.
 @MainActor
 final class SSHEditorModel: ObservableObject {
@@ -29,7 +29,7 @@ final class SSHEditorModel: ObservableObject {
         var secret: Secret
     }
 
-    /// Pencerenin adımı. Yeni sunucuda: seçim → form → (parmak izi) → sonuç. Var olan sunucuda doğrudan form.
+    /// Formun adımı. Yeni sunucuda: seçim → form → (parmak izi) → sonuç. Var olan sunucuda doğrudan form.
     enum Step: Equatable {
         case choose, form, fingerprint, result
     }
@@ -53,9 +53,8 @@ final class SSHEditorModel: ObservableObject {
     @Published var scan: ScanState = .idle
     @Published var errors: [SSHField: String] = [:]
     @Published var formError: String?
-    /// Kayıt yerine form yenilendiğinde gösterilen ileti (ör. kip pencere açıkken menüden değişti).
+    /// Kayıt yerine form yenilendiğinde gösterilen ileti (ör. kip form açıkken menüden değişti).
     @Published var formNotice: String?
-    @Published var confirmingDelete = false
     @Published private(set) var saving = false
 
     @Published var step: Step
@@ -88,13 +87,16 @@ final class SSHEditorModel: ObservableObject {
     private var puttyKey = false
     private var openedForm: SSHFormDraft
 
+    /// Kayıt bitince, silinince ve "Vazgeç"te çağrılır. Panel geçersiz kalmış formun gecikmiş çağrısını kimlikle ayıklar.
     var close: () -> Void = {}
-    /// Özel anahtar dosyası seçici; verilen klasörde açılır (nil: sistemin seçtiği). Pencere yöneticisi gerçek
-    /// `NSOpenPanel`'i takar; anlık görüntüde hiç çağrılmaz.
+    /// "Sil…" düğmesi: panelin içindeki soru kartını açar.
+    var askDelete: () -> Void = {}
+    /// Özel anahtar dosyası seçici; verilen klasörde açılır (nil: sistemin seçtiği). Panel gerçek `NSOpenPanel`'i
+    /// sayfa olarak takar; anlık görüntüde hiç çağrılmaz.
     var pickKeyFile: (URL?) async -> URL? = { _ in nil }
     /// Panonun metni. Yalnız "Yapıştır" düğmesi çağırır; pano kendiliğinden okunmaz. Anlık görüntüde nil döner.
     var readPasteboard: () -> String? = { nil }
-    /// "Bu Mac'ten al": içe aktarma penceresini açar.
+    /// "Bu Mac'ten al": içe aktarma ekranını açar (bu formun yerine geçer).
     var openImport: () -> Void = {}
     var importer: SSHImportService? { ssh.importer }
 
@@ -113,7 +115,7 @@ final class SSHEditorModel: ObservableObject {
         let draft = entry.map { SSHFormDraft(server: $0.server) } ?? SSHFormDraft()
         form = draft
         openedForm = draft
-        // Yeni sunucuda varsayılan Şifresiz: bu pencerenin amacı kendiliğinden girişi kurmaktır.
+        // Yeni sunucuda varsayılan Şifresiz: bu formun amacı kendiliğinden girişi kurmaktır.
         mode = entry?.server.mode ?? .passwordless
         openedMode = entry?.server.mode ?? .passwordless
         vpnProfileID = SSHPresentation.resolvedVPN(entry?.server.vpnProfileID, available: vpnProfiles.map(\.id))
@@ -127,7 +129,7 @@ final class SSHEditorModel: ObservableObject {
 
     // MARK: Kayıtlı sırlar
 
-    /// Listedeki güncel kayıt; liste yenilenmediyse ya da kayıt silindiyse pencere açılırkenki.
+    /// Listedeki güncel kayıt; liste yenilenmediyse ya da kayıt silindiyse form açılırkenki.
     private var current: SSHServerEntry? { isNew ? nil : (ssh.entry(id) ?? original) }
 
     var storedPassword: Bool { original?.hasPassword ?? false }
@@ -177,7 +179,7 @@ final class SSHEditorModel: ObservableObject {
         }
     }
 
-    /// Pencereye bırakılan ya da menüden seçilen dosya.
+    /// Forma bırakılan ya da menüden seçilen dosya.
     func loadKey(from url: URL) {
         errors[.privateKey] = nil
         publicKeyPeer = nil
@@ -238,7 +240,7 @@ final class SSHEditorModel: ObservableObject {
         return check
     }
 
-    /// ~/.ssh içindeki anahtar adayları ve config Host adları. Pencere açılınca (kullanıcı eylemi) bir kez okunur.
+    /// ~/.ssh içindeki anahtar adayları ve config Host adları. Form açılınca (kullanıcı eylemi) okunur.
     func loadHomeHints() async {
         guard let importer else { return }
         configNames = await importer.configHostNames()
@@ -309,7 +311,21 @@ final class SSHEditorModel: ObservableObject {
         step = .form
     }
 
-    /// Kapatırken kaydedilmemiş değişiklik var mı (pencere kapanırken sorulur).
+    /// Yeni sunucunun boş formundan seçim adımına dönüş (başlıktaki "Geri").
+    func backToChoose() {
+        guard isNew, step == .form else { return }
+        pastedSummary = false
+        pasteChosen = false
+        pasteText = ""
+        uncertain = []
+        asking = []
+        step = .choose
+    }
+
+    /// Süren bir iş var mı: kayıt, tarama, parmak izi adımı ya da sonuç adımı. Sunucu anahtarı değişince form bunu bölmez.
+    var hasWorkInProgress: Bool { saving || scan != .idle || step == .fingerprint || step == .result }
+
+    /// Çıkarken kaydedilmemiş değişiklik var mı (panel kapanırken ve ekran değişirken sorulur).
     var hasUnsavedChanges: Bool {
         if step == .result { return false }
         if step == .choose { return !pasteText.isEmpty }
@@ -576,28 +592,33 @@ final class SSHEditorModel: ObservableObject {
         }
     }
 
-    func delete() {
-        guard !saving else { return }
+    /// Soru kartındaki "Sil" onayı. Başarıda form kapanır ve nil döner; hata varsa kartta gösterilecek metni verir.
+    func confirmDelete() async -> String? {
+        guard !saving else { return nil }
         saving = true
         formError = nil
-        Task {
-            defer { saving = false }
-            do {
-                try await ssh.delete(id)
-                clearSecrets()
-                close()
-            } catch {
-                formError = SSHPresentation.failureText(error, action: .delete)
-            }
+        defer { saving = false }
+        do {
+            try await ssh.delete(id)
+            clearSecrets()
+            close()
+            return nil
+        } catch {
+            return SSHPresentation.failureText(error, action: .delete)
         }
     }
 
-    /// Pencere kapanırken çağrılır.
+    /// Formdan çıkarken ve panel kapanırken çağrılır. Süren tarama iptal edilir; takılı kalmaması için adım forma döner.
     func clearSecrets() {
         password = ""
         passphrase = ""
         loadedKey = nil
         scanTask?.cancel()
+        if scan == .scanning {
+            scan = .idle
+            fingerprintRefusal = nil
+            if step == .fingerprint { step = .form }
+        }
     }
 
     func clearError(_ field: SSHField) {

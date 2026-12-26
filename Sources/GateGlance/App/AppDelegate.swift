@@ -11,7 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let model: VPNModel
     private let ssh: SSHModel
     private let notifier: Notifier
-    private var windows: WindowCoordinator?
+    private var panel: PanelController?
     private var menuBar: MenuBarController?
     private var pathMonitor: NWPathMonitor?
     private var terminateSignal: DispatchSourceSignal?
@@ -169,45 +169,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainMenu.install(settingsTarget: self)
         observeTerminateSignal()
 
-        let windows = WindowCoordinator(vpn: model, ssh: ssh, settings: settings, loginItem: loginItem)
-        self.windows = windows
-        model.openEditor = { [weak windows] id in windows?.showEditor(for: id) }
-        ssh.openEditor = { [weak windows] id in windows?.showServerEditor(for: id) }
-        ssh.openImport = { [weak windows] in windows?.showServerImport() }
-        ssh.onHostKeyChanged = { [weak windows] id in windows?.showServerEditor(for: id, scanHostKey: true) }
+        let panel = PanelController(vpn: model, ssh: ssh, settings: settings, loginItem: loginItem)
+        self.panel = panel
+        // Model geri çağrıları (anahtar, sonuç ekranı, sunucu anahtarı değişimi) paneli gerekirse açıp ekranı gösterir.
+        model.openEditor = { [weak panel] id in panel?.present { $0.showProfileEditor(for: id) } }
+        ssh.openEditor = { [weak panel] id in panel?.present { $0.showServerEditor(for: id) } }
+        ssh.openImport = { [weak panel] in panel?.present { $0.showImporter() } }
+        ssh.onHostKeyChanged = { [weak panel] id in panel?.hostKeyChanged(id) }
         model.onConnected = { [weak self] in self?.notifier.requestAuthorizationIfNeeded() }
         model.onDropped = { [weak self] name in self?.notifier.notifyDropped(profileName: name) }
 
-        let menuBar = MenuBarController(model: model, ssh: ssh)
-        menuBar.actions = PanelActions(
-            editProfile: { [weak windows] id in windows?.showEditor(for: id) },
-            editServer: { [weak windows] id in windows?.showServerEditor(for: id) },
-            importServers: { [weak windows] in windows?.showServerImport() },
-            testServer: { [weak ssh] id in ssh?.tryConnection(id) },
-            openSettings: { [weak windows] in windows?.showSettings() },
-            quit: { NSApp.terminate(nil) }
-        )
-        menuBar.onWillShow = { [weak windows] in windows?.orderFrontOpenWindows() }
+        let menuBar = MenuBarController(model: model)
+        menuBar.onClick = { [weak panel] in panel?.toggleFromStatusItem() }
+        panel.anchorFrame = { [weak menuBar] in menuBar?.anchorFrame }
         self.menuBar = menuBar
         model.start()
         ssh.start()
         observeWakeAndNetwork()
-        // Yalnız deneme kipinde (taklit hizmet): panele süreç içinden gerçek fare olayı yollayan denetim.
-        if model.isSimulated, ProcessInfo.processInfo.environment["GATEGLANCE_FAKE_SCENARIO"] != nil,
-           ProcessInfo.processInfo.environment["GATEGLANCE_SELF_CHECK"] == "panel-click" {
-            let check = PanelClickCheck(model: model, menuBar: menuBar, windows: windows)
-            Task { @MainActor in await check.run() }
+        // Yalnız deneme kipinde (taklit hizmet): panele süreç içinden gerçek fare olayı yollayan denetimler.
+        if model.isSimulated, ProcessInfo.processInfo.environment["GATEGLANCE_FAKE_SCENARIO"] != nil {
+            switch ProcessInfo.processInfo.environment["GATEGLANCE_SELF_CHECK"] {
+            case "panel-click":
+                let check = PanelClickCheck(model: model, panel: panel)
+                Task { @MainActor in await check.run() }
+            case "panel-show":
+                let check = PanelShowCheck(model: model, panel: panel)
+                Task { @MainActor in await check.run() }
+            default:
+                break
+            }
         }
     }
 
-    /// Dock simgesine tıklanınca (pencere açıkken uygulama Dock'tadır) açık pencere öne gelir; yoksa panel açılır.
+    /// Dock simgesine tıklanınca (panel açıkken uygulama Dock'tadır): panel açıksa öne gelir, kapalıysa açılır.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if windows?.bringToFront() != true { menuBar?.showPopover() }
+        panel?.reopen()
         return true
     }
 
+    /// Cmd+Tab ya da Dock ile yeniden etkinleşince panel açıksa anahtar olur.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        panel?.applicationActivated()
+    }
+
+    /// Ana menüdeki "Ayarlar…" (⌘,): panel açılır ve ayarlar ekranı gösterilir.
     @objc func showSettingsFromMenu(_ sender: Any?) {
-        windows?.showSettings()
+        panel?.present { $0.showSettings() }
     }
 
     /// Uyanma ve ağ değişiminde yardımcıdan güncel durumu ister (süreç ve dışarıdan açık VPN yeniden denetlenir).
@@ -274,8 +281,8 @@ private final class TerminationReply {
     }
 }
 
-/// Ana menü. Uygulama yalnız menü çubuğundayken görünmez ama kısayolları (⌘C/V/X/A, ⌘W) pencerelerde çalışır;
-/// bir pencere açıkken (`.regular`) menü çubuğunda görünür.
+/// Ana menü. Uygulama yalnız menü çubuğundayken görünmez ama kısayolları (⌘C/V/X/A) panelde çalışır;
+/// panel açıkken (`.regular`) menü çubuğunda görünür. "Küçült" ve "Kapat (⌘W)" yoktur: panel yalnız Esc ve simgeyle kapanır.
 @MainActor
 enum MainMenu {
     static func install(settingsTarget: AnyObject? = nil) {
@@ -308,9 +315,6 @@ enum MainMenu {
 
         let windowItem = NSMenuItem()
         let window = NSMenu(title: "Pencere")
-        window.addItem(withTitle: "Küçült", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        window.addItem(withTitle: "Kapat", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        window.addItem(.separator())
         window.addItem(withTitle: "Tümünü öne getir", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
         windowItem.submenu = window
         main.addItem(windowItem)
