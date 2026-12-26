@@ -7,8 +7,11 @@
 #   1. dist/GateGlance.app paketini root'a ait geçici klasöre kopyalar, imzasını orada doğrular ve /Applications
 #      altına yerleştirir (sahibi sudo'yu çağıran kullanıcı).
 #   2. openfortivpn ve OpenSSL kütüphanelerini Homebrew'dan root'a ait klasöre kopyalar, kütüphane yollarını
-#      kopyaya çevirir, ad-hoc imzalar.
-#   3. client.json (hangi uygulama yardımcıyı çağırabilir), LaunchDaemon tanımı ve onay hakkını yazar, servisi başlatır.
+#      kopyaya çevirir, ad-hoc imzalar. Onaydan önce hiçbir kopya çalıştırılmaz; sürüm onaydan sonra, hiçbir şey
+#      değişmeden önce, kopya sudo'yu çağıran kullanıcı olarak (root değil) çalıştırılarak denetlenir.
+#   3. client.json (hangi uygulama yardımcıyı çağırabilir), LaunchDaemon tanımı ve onay hakkını yazar. Hakkı geri
+#      okur ve kurulan yardımcıya denetletir (gateglance-helper --hak-denetle). Servisi başlatır ve aynı pid'in
+#      birkaç saniye sonra hâlâ çalıştığını görür.
 # Hiçbir VPN açmaz. Kasaya (vault.bin, vault.key) dokunmaz. Hata olursa yaptıklarını geri alır.
 #
 # Seçenekler:
@@ -20,7 +23,12 @@
 #                              chown adımlarını yalnız yazdırır. root olarak çalıştırılırsa reddedilir.
 #   --brew-dizini <dizin>      (yalnız --deneme-koku ile) Homebrew önekini değiştirir.
 #   --deneme-hata <adım>       (yalnız --deneme-koku ile) Belirtilen adımdan sonra hata üretir (geri alma denemesi).
-#                              Adımlar: arac, uygulama, client, plist, hak, servis, hak-uyusmaz:<shared|timeout|class|group|allow-root>.
+#                              Adımlar: arac, uygulama, client, plist, hak, servis,
+#                              hak-uyusmaz:<shared|timeout|class|group|allow-root|mechanisms>.
+#   --deneme-servis-ciktisi <dizin>
+#                              (yalnız --deneme-koku ile) Servis denetimi launchctl yerine bu dizindeki 1, 2, 3...
+#                              dosyalarını `launchctl print` çıktısı olarak sırayla okur (sonuncusu tekrarlanır).
+#                              Verilmezse deneme kipinde servis denetimi atlanır.
 set -euo pipefail
 
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -33,7 +41,7 @@ readonly DITTO=/usr/bin/ditto ENV=/usr/bin/env FIND=/usr/bin/find GREP=/usr/bin/
 readonly INSTALL_NAME_TOOL=/usr/bin/install_name_tool LAUNCHCTL=/bin/launchctl LSOF=/usr/sbin/lsof
 readonly MKDIR=/bin/mkdir MKTEMP=/usr/bin/mktemp MV=/bin/mv OTOOL=/usr/bin/otool PLUTIL=/usr/bin/plutil
 readonly PS=/bin/ps REALPATH=/bin/realpath RM=/bin/rm RMDIR=/bin/rmdir SECURITY=/usr/bin/security SED=/usr/bin/sed
-readonly SHASUM=/usr/bin/shasum SLEEP=/bin/sleep SORT=/usr/bin/sort
+readonly SHASUM=/usr/bin/shasum SLEEP=/bin/sleep SORT=/usr/bin/sort SUDO=/usr/bin/sudo
 
 # --- Sabitler (Sources/GateGlanceCore/Helper/HelperProtocol.swift ile aynı olmalı; test denetler) -----------------
 readonly LABEL="com.smtbcn.gateglance.helper"
@@ -47,6 +55,8 @@ readonly PLIST_L="/Library/LaunchDaemons/$LABEL.plist"
 readonly APP_L="/Applications/GateGlance.app"
 readonly MIN_FORTI="1.24.0"
 readonly RIGHT_TRIES=5
+readonly SERVICE_START_TRIES=15   # servis bu kadar yoklamada çalışır duruma gelmeli
+readonly SERVICE_SETTLE_L=3       # ilk görülen pid'in bu kadar saniye sonra hâlâ çalışması beklenir
 
 # --- Durum --------------------------------------------------------------------------------------------------------
 ROOT=""                 # üretimde boş; denemede sahte kök
@@ -57,11 +67,13 @@ OLD_BUILD_OK=0
 APP_SRC=""
 BREW_DIR_ARG=""
 FAIL_AT=""
+FAKE_SERVICE_DIR=""     # denemede launchctl print yerine okunacak sahte çıktılar
 FILE_UID=0              # dosya sahibi: üretimde root, denemede çalıştıran kullanıcı
 FILE_GID=0
 USER_UID=""
 USER_GID=""
 STAGE=""
+VDIR=""                 # sürüm denetimi için kullanıcının çalıştırabildiği ayrı kopya
 APPLY_STARTED=0
 DONE=0
 OWN_TUNNELS=""          # "pid" satırları
@@ -93,16 +105,25 @@ while [ $# -gt 0 ]; do
         --deneme-koku) [ $# -ge 2 ] || usage_die "--deneme-koku bir dizin ister."; ROOT="$2"; DENEME=1; shift ;;
         --brew-dizini) [ $# -ge 2 ] || usage_die "--brew-dizini bir dizin ister."; BREW_DIR_ARG="$2"; shift ;;
         --deneme-hata) [ $# -ge 2 ] || usage_die "--deneme-hata bir adım ister."; FAIL_AT="$2"; shift ;;
+        --deneme-servis-ciktisi) [ $# -ge 2 ] || usage_die "--deneme-servis-ciktisi bir dizin ister."; FAKE_SERVICE_DIR="$2"; shift ;;
         --yardim|-h|--help) usage; exit 0 ;;
         *) usage_die "Bilinmeyen seçenek: $1" ;;
     esac
     shift
 done
-case "$FAIL_AT" in ''|arac|uygulama|client|plist|hak|servis|hak-uyusmaz:shared|hak-uyusmaz:timeout|hak-uyusmaz:class|hak-uyusmaz:group|hak-uyusmaz:allow-root) ;; *) usage_die "Bilinmeyen --deneme-hata adımı: $FAIL_AT" ;; esac
+case "$FAIL_AT" in ''|arac|uygulama|client|plist|hak|servis|hak-uyusmaz:shared|hak-uyusmaz:timeout|hak-uyusmaz:class|hak-uyusmaz:group|hak-uyusmaz:allow-root|hak-uyusmaz:mechanisms) ;; *) usage_die "Bilinmeyen --deneme-hata adımı: $FAIL_AT" ;; esac
 if [ "$DENEME" -eq 0 ]; then
     [ -z "$BREW_DIR_ARG" ] || usage_die "--brew-dizini yalnız --deneme-koku ile kullanılabilir."
     [ -z "$FAIL_AT" ] || usage_die "--deneme-hata yalnız --deneme-koku ile kullanılabilir."
+    [ -z "$FAKE_SERVICE_DIR" ] || usage_die "--deneme-servis-ciktisi yalnız --deneme-koku ile kullanılabilir."
 fi
+if [ -n "$FAKE_SERVICE_DIR" ]; then
+    [ -d "$FAKE_SERVICE_DIR" ] && [ ! -L "$FAKE_SERVICE_DIR" ] || usage_die "--deneme-servis-ciktisi bir dizin olmalı: $FAKE_SERVICE_DIR"
+fi
+# Üretimde yoklama 1 sn aralıkla, kararlılık 3 sn sonra; sahte çıktıyla beklemek bir şey denemediği için kısa tutulur.
+SERVICE_POLL=1
+SERVICE_SETTLE="$SERVICE_SETTLE_L"
+if [ -n "$FAKE_SERVICE_DIR" ]; then SERVICE_POLL=0.05; SERVICE_SETTLE=0.2; fi
 
 # --- Kullanıcı ve kip ---------------------------------------------------------------------------------------------
 if [ "$DENEME" -eq 1 ]; then
@@ -159,9 +180,62 @@ wait_unloaded() {
     done
 }
 
-service_running() {
-    if [ "$DENEME" -eq 1 ]; then return 0; fi
-    "$LAUNCHCTL" print "system/$LABEL" 2>/dev/null | "$GREP" -Eq '^[[:space:]]*state = running'
+# `launchctl print system/<etiket>` çıktısından servisin kendi (en dış bloktaki) `state` ve `pid` değerini çıkarır.
+# İç içe bloklardaki satırlar (ör. coalition içindeki "state = active") ve "job state" sayılmaz.
+# Çıktı: "<pid> <durum>"; bulunamayan "-". Girdi stdin'den okunur; launchctl'i bu işlev çağırmaz.
+parse_service_status() {
+    "$AWK" '
+        /\{[[:space:]]*$/ { depth++; next }
+        /^[[:space:]]*\}[[:space:]]*$/ { depth--; next }
+        depth == 1 && /^[[:space:]]*state = / { s = $0; sub(/^[[:space:]]*state = /, "", s); sub(/[[:space:]]+$/, "", s) }
+        depth == 1 && /^[[:space:]]*pid = [0-9]+[[:space:]]*$/ { p = $0; gsub(/[^0-9]/, "", p) }
+        END { printf "%s %s\n", (p == "" ? "-" : p), (s == "" ? "-" : s) }'
+}
+
+SVC_PID="-"
+SVC_STATE="-"
+SVC_READS=0
+FAKE_SERVICE_LAST=""
+# Servisin durumunu okur, SVC_PID ve SVC_STATE'e yazar (alt kabukta çağrılmamalı: sayaç tutar).
+read_service_status() {
+    local out parsed
+    SVC_READS=$((SVC_READS + 1))
+    if [ "$DENEME" -eq 1 ]; then
+        plan "launchctl print system/$LABEL"
+        if [ -f "$FAKE_SERVICE_DIR/$SVC_READS" ]; then FAKE_SERVICE_LAST="$FAKE_SERVICE_DIR/$SVC_READS"; fi
+        out=""
+        if [ -n "$FAKE_SERVICE_LAST" ]; then out="$(cat "$FAKE_SERVICE_LAST")"; fi
+    else
+        out="$("$LAUNCHCTL" print "system/$LABEL" 2>/dev/null || true)"
+    fi
+    parsed="$(printf '%s\n' "$out" | parse_service_status)"
+    SVC_PID="${parsed%% *}"
+    SVC_STATE="${parsed#* }"
+    case "$SVC_PID" in ''|*[!0-9]*) SVC_PID="-" ;; esac
+}
+
+service_is_running() {
+    [ "$SVC_STATE" = "running" ] && [ "$SVC_PID" != "-" ] && [ "$SVC_PID" -gt 1 ]
+}
+
+# "state = running" ilk görüldüğünde başarı sayılmaz: çöküp yeniden başlayan (KeepAlive) servis de bir an çalışır
+# görünür. İlk pid alınır, SERVICE_SETTLE sn sonra aynı pid'in hâlâ çalıştığı görülmelidir.
+wait_service_stable() {
+    local tries=0 first
+    while :; do
+        read_service_status
+        if service_is_running; then break; fi
+        tries=$((tries + 1))
+        [ "$tries" -lt "$SERVICE_START_TRIES" ] || die "Yardımcı servisi $SERVICE_START_TRIES yoklamada çalışır duruma gelmedi (durum: $SVC_STATE). Ayrıntı: sudo launchctl print system/$LABEL"
+        "$SLEEP" "$SERVICE_POLL"
+    done
+    first="$SVC_PID"
+    say "Servis çalışıyor (pid $first); $SERVICE_SETTLE sn sonra yeniden bakılıyor..."
+    "$SLEEP" "$SERVICE_SETTLE"
+    read_service_status
+    if ! service_is_running || [ "$SVC_PID" != "$first" ]; then
+        die "Yardımcı servisi ayakta kalmadı: önce pid $first, şimdi durum $SVC_STATE, pid $SVC_PID (çöküp yeniden başlıyor olabilir). Ayrıntı: sudo launchctl print system/$LABEL"
+    fi
 }
 
 right_read() { # <hedef dosya>; hak yoksa 1
@@ -203,6 +277,35 @@ right_matches() { # <plist dosyası>
     v="$("$PLUTIL" -extract timeout raw -o - "$f" 2>/dev/null)" && [ "$v" = "0" ] || return 1
     v="$("$PLUTIL" -extract allow-root raw -o - "$f" 2>/dev/null)" && [ "$v" = "false" ] || return 1
     return 0
+}
+
+# Kurulan yardımcı ikilisine onay hakkını denetletir. Betiğin right_matches denetimi yalnız beş alana bakar; yardımcının
+# kuralı daha sıkıdır (bilinmeyen anahtar, yanlış tip). Yardımcının reddettiği hakla hassas işlemler hiç çalışmazdı.
+# Kodlar (Sources/GateGlanceHelperCore/RightCheck.swift): 0 uygun, 3 tanım yok, 4 uygun değil.
+helper_right_check() {
+    local rc=0 helper="$TOOL_DIR/gateglance-helper" mode="--hak-denetle"
+    if [ "$DENEME" -eq 1 ]; then
+        mode="--hak-denetle-dosya"
+        run_timeout 15 "$STAGE/hak-denetim.out" "$ENV" -i PATH=/usr/bin:/bin LANG=C "$helper" --hak-denetle-dosya "$AUTHDB_SIM/$RIGHT.plist" || rc=$?
+    else
+        run_timeout 15 "$STAGE/hak-denetim.out" "$ENV" -i PATH=/usr/bin:/bin LANG=C "$helper" --hak-denetle || rc=$?
+    fi
+    case "$rc" in
+        0) say "Onay hakkı kurulan yardımcının kuralından geçti (gateglance-helper $mode: 0)." ;;
+        3) die "Kurulan yardımcı onay hakkını bulamadı ($RIGHT; gateglance-helper $mode: 3)." ;;
+        4) die "Onay hakkı kurulan yardımcının kuralından geçmedi ($RIGHT; gateglance-helper $mode: 4). Tanımda yardımcının kabul etmediği bir anahtar ya da değer var; yardımcı bu hakla hassas işlemleri reddederdi. Ayrıntı: security authorizationdb read $RIGHT" ;;
+        124) die "Kurulan yardımcının hak denetimi 15 sn içinde bitmedi." ;;
+        *) die "Kurulan yardımcının hak denetimi beklenmeyen kodla bitti ($rc)." ;;
+    esac
+}
+
+# run_timeout'un arka plan alt kabuğunda çalışır: komutu SUDO_UID kullanıcısı olarak, / klasöründe ve dosya boyutu
+# sınırıyla başlatır. Denemede betik zaten o kullanıcıdır, komut doğrudan çalışır.
+as_user() { # komut...
+    cd / || exit 1
+    ulimit -f 128 || exit 1
+    if [ "$DENEME" -eq 1 ]; then exec "$@"; fi
+    exec "$SUDO" -n -u "#$USER_UID" -- "$@"
 }
 
 inject() { # deneme hata noktası
@@ -309,7 +412,8 @@ rollback() {
     set +e
     note ""
     note "Geri alınıyor..."
-    [ "$J_BOOTSTRAPPED" -eq 1 ] && { lc bootout "system/$LABEL" >/dev/null 2>&1; wait_unloaded; }
+    # bootout hatası beklenebilir (servis zaten durmuş); yalnız stderr susturulur, deneme kipinde adım görünür.
+    [ "$J_BOOTSTRAPPED" -eq 1 ] && { lc bootout "system/$LABEL" 2>/dev/null; wait_unloaded; }
     if [ "$J_RIGHT_NEW" -eq 1 ]; then
         if [ "$J_RIGHT_OLD" -eq 1 ]; then undo right_write "$STAGE/yedek/hak.plist"
         elif right_read "$STAGE/hak.sil.plist"; then undo right_delete; fi
@@ -324,7 +428,8 @@ rollback() {
     if [ "$J_TOOL_OLD" -eq 1 ]; then undo "$MV" "$STAGE/yedek/arac" "$TOOL_DIR"; fi
     if [ "$J_SUPPORT_NEW" -eq 1 ]; then "$RMDIR" "$SUPPORT_DIR" 2>/dev/null; fi
     if [ "$J_BOOTED_OUT" -eq 1 ] || [ "$J_SERVICE_WAS_LOADED" -eq 1 ]; then
-        [ "$J_SERVICE_WAS_LOADED" -eq 1 ] && [ -f "$PLIST" ] && undo lc bootstrap system "$PLIST" >/dev/null 2>&1
+        # Susturulmaz: eski servis geri başlatılamazsa launchctl'in hatası ve undo uyarısı görünmeli.
+        [ "$J_SERVICE_WAS_LOADED" -eq 1 ] && [ -f "$PLIST" ] && undo lc bootstrap system "$PLIST"
     fi
     if [ "$ROLLBACK_PROBLEMS" -eq 0 ]; then note "Önceki hâle dönüldü."
     else note "Geri alma $ROLLBACK_PROBLEMS sorunla bitti. Yedekler silinmedi: $STAGE/yedek"; fi
@@ -334,6 +439,7 @@ on_exit() {
     local status=$?
     trap - EXIT INT TERM
     if [ "$status" -ne 0 ] && [ "$APPLY_STARTED" -eq 1 ] && [ "$DONE" -eq 0 ]; then rollback; fi
+    if [ -n "$VDIR" ] && [ -d "$VDIR" ]; then "$RM" -rf "$VDIR"; fi
     if [ -n "$STAGE" ] && [ -d "$STAGE" ] && [ "$ROLLBACK_PROBLEMS" -eq 0 ]; then "$RM" -rf "$STAGE"; fi
     exit "$status"
 }
@@ -342,7 +448,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # --- 1. Ön denetimler ---------------------------------------------------------------------------------------------
-for tool in "$AWK" "$CODESIGN" "$DITTO" "$INSTALL_NAME_TOOL" "$LAUNCHCTL" "$LSOF" "$OTOOL" "$PLUTIL" "$REALPATH" "$SECURITY" "$SHASUM"; do
+for tool in "$AWK" "$CODESIGN" "$DITTO" "$INSTALL_NAME_TOOL" "$LAUNCHCTL" "$LSOF" "$OTOOL" "$PLUTIL" "$REALPATH" "$SECURITY" "$SHASUM" "$SUDO"; do
     [ -x "$tool" ] || die "Gerekli araç yok: $tool"
 done
 
@@ -458,6 +564,16 @@ TOOLS="$STAGE/tools"
 "$CP" -L "$FORTI_REAL" "$TOOLS/openfortivpn"
 "$CHMOD" 755 "$TOOLS/openfortivpn"
 FORTI_SHA="$(sha256 "$TOOLS/openfortivpn")"
+# Onaydan önce sürüm yalnız yoldan okunur (Homebrew: .../Cellar/openfortivpn/<sürüm>/bin/openfortivpn); ikili
+# çalıştırılmaz. Yoldan okunamazsa özet yalnız SHA-256'yı gösterir. Asıl denetim onaydan sonradır (bölüm 7).
+FORTI_PATH_VERSION=""
+case "$FORTI_REAL" in
+    */Cellar/openfortivpn/*/bin/openfortivpn)
+        FORTI_PATH_VERSION="${FORTI_REAL%/bin/openfortivpn}"
+        FORTI_PATH_VERSION="${FORTI_PATH_VERSION##*/}"
+        printf '%s' "$FORTI_PATH_VERSION" | "$GREP" -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?(_[0-9]+)?$' || FORTI_PATH_VERSION=""
+        ;;
+esac
 LIB_REPORT=""
 
 # `otool -L` satırlarından yalnız yolu verir (yolda boşluk olabilir).
@@ -552,22 +668,6 @@ EOF
     if "$OTOOL" -l "$f" | "$GREP" -q LC_RPATH; then die "Kopyada LC_RPATH var ($(basename "$f"))."; fi
 done
 
-# --version temiz ortamla, kopyadan (kütüphaneler @loader_path ile kopyadan yüklenir).
-run_timeout 15 "$STAGE/version.out" "$ENV" -i PATH=/usr/bin:/bin LANG=C OPENSSL_CONF=/dev/null "$TOOLS/openfortivpn" --version \
-    || die "Kopyalanan openfortivpn --version çalıştıramadı: $(head -c 300 "$STAGE/version.out")"
-FORTI_VERSION="$("$SED" -n 's/^[^0-9]*\([0-9][0-9]*\.[0-9][0-9]*\(\.[0-9][0-9]*\)\{0,1\}\).*/\1/p' "$STAGE/version.out" | head -n 1)"
-[ -n "$FORTI_VERSION" ] || die "openfortivpn sürümü okunamadı: $(head -c 200 "$STAGE/version.out")"
-version_number() { # 1.24.2 -> 1024002
-    local v="$1" a b c
-    a="${v%%.*}"; v="${v#*.}"
-    b="${v%%.*}"
-    if [ "$v" = "$b" ]; then c=0; else c="${v#*.}"; fi
-    printf '%d' $((10#$a * 1000000 + 10#$b * 1000 + 10#$c))
-}
-if [ "$(version_number "$FORTI_VERSION")" -lt "$(version_number "$MIN_FORTI")" ]; then
-    die "openfortivpn $FORTI_VERSION çok eski; en az $MIN_FORTI gerekli. brew upgrade openfortivpn"
-fi
-
 set_owner -R "$FILE_UID:$FILE_GID" "$TOOLS"
 
 # --- 5. Dosya içerikleri ------------------------------------------------------------------------------------------
@@ -651,7 +751,12 @@ say "  Uygulama   : $APP_SRC  ->  $APP_L (sahibi: kullanıcı $USER_UID)"
 say "               sürüm $NEW_VERSION, derleme $NEW_BUILD, cdhash $APP_CDHASH"
 say "               imza: ${APP_TEAM:-ad-hoc (ekip kimliği yok)}"
 say "  Araçlar    : $TOOL_DIR_L (root:wheel)"
-say "               openfortivpn $FORTI_VERSION  SHA-256 $FORTI_SHA  (kaynak: $FORTI_REAL)"
+if [ -n "$FORTI_PATH_VERSION" ]; then
+    say "               openfortivpn $FORTI_PATH_VERSION (Homebrew yolundan; çalıştırılmadı)  SHA-256 $FORTI_SHA  (kaynak: $FORTI_REAL)"
+else
+    say "               openfortivpn (sürüm yoldan okunamadı)  SHA-256 $FORTI_SHA  (kaynak: $FORTI_REAL)"
+fi
+say "               sürüm onaydan sonra denetlenir: kopya kullanıcı $USER_UID olarak çalışır (root değil); en az $MIN_FORTI"
 if [ -n "$LIB_REPORT" ]; then printf '%s' "$LIB_REPORT" | "$SED" 's/^/             /'; fi
 say "               CA paketi: $CA_SOURCE, SHA-256 $CA_SHA"
 say "               yardımcı ikilisi uygulamadan alınır, imzası değişmez"
@@ -671,7 +776,46 @@ if [ "$ASSUME_YES" -eq 0 ]; then
     case "$answer" in e|E|evet|Evet) ;; *) say "Vazgeçildi, hiçbir şey değiştirilmedi."; exit 0 ;; esac
 fi
 
-# --- 7. Uygula (her adım geri alınabilir) -------------------------------------------------------------------------
+# --- 7. openfortivpn sürümü (onaydan sonra, hiçbir şey değişmeden önce, root olarak değil) ------------------------
+# Kopya SUDO_UID kullanıcısı olarak ayrı bir klasörden çalışır: klasör ve dosyalar root'a ait ve 0755 (kullanıcı
+# okuyup çalıştırabilir, değiştiremez); hazırlık klasörü 0700 kalır. Yetki `sudo -n -u "#uid"` ile düşürülür: root
+# çağırınca parola sormaz, uid, gid ve ek grupları hedef kullanıcıya çevirir, komutu kabuksuz çalıştırır ve ortamı
+# sıfırlar; ayrıca `env -i` ile temiz başlar. `launchctl asuser` yalnız Mach önyükleme bağlamını değiştirir, uid root
+# kalır; `su` kabuk ve PAM üzerinden gider. Dosya boyutu sınırı çıktının root'a ait dosyayı şişirmesini önler.
+version_number() { # 1.24.2 -> 1024002
+    local v="$1" a b c
+    a="${v%%.*}"; v="${v#*.}"
+    b="${v%%.*}"
+    if [ "$v" = "$b" ]; then c=0; else c="${v#*.}"; fi
+    printf '%d' $((10#$a * 1000000 + 10#$b * 1000 + 10#$c))
+}
+say "openfortivpn sürümü denetleniyor (kopya kullanıcı $USER_UID olarak çalıştırılıyor, root değil)..."
+if [ "$DENEME" -eq 1 ]; then
+    VDIR="$("$MKTEMP" -d "$ROOT/.gateglance-surum.XXXXXX")"
+else
+    VDIR="$("$MKTEMP" -d /private/var/db/.gateglance-surum.XXXXXX)"
+fi
+for f in "$TOOLS/openfortivpn" "$TOOLS"/*.dylib; do
+    [ -f "$f" ] || continue
+    "$CP" "$f" "$VDIR/"
+done
+"$CHMOD" 755 "$VDIR" "$VDIR"/*
+set_owner -R "$FILE_UID:$FILE_GID" "$VDIR"
+if [ "$DENEME" -eq 1 ]; then
+    plan "sudo -n -u #$USER_UID -- env -i PATH=/usr/bin:/bin LANG=C OPENSSL_CONF=/dev/null $VDIR/openfortivpn --version (betik zaten kullanıcı $USER_UID; doğrudan çalıştırılır)"
+fi
+run_timeout 15 "$STAGE/version.out" as_user "$ENV" -i PATH=/usr/bin:/bin LANG=C OPENSSL_CONF=/dev/null "$VDIR/openfortivpn" --version \
+    || die "openfortivpn kopyası kullanıcı $USER_UID olarak --version çalıştıramadı: $(head -c 300 "$STAGE/version.out")"
+"$RM" -rf "$VDIR"
+VDIR=""
+FORTI_VERSION="$("$SED" -n 's/^[^0-9]*\([0-9][0-9]*\.[0-9][0-9]*\(\.[0-9][0-9]*\)\{0,1\}\).*/\1/p' "$STAGE/version.out" | head -n 1)"
+[ -n "$FORTI_VERSION" ] || die "openfortivpn sürümü okunamadı: $(head -c 200 "$STAGE/version.out")"
+if [ "$(version_number "$FORTI_VERSION")" -lt "$(version_number "$MIN_FORTI")" ]; then
+    die "openfortivpn $FORTI_VERSION çok eski; en az $MIN_FORTI gerekli. Hiçbir şey değiştirilmedi. brew upgrade openfortivpn"
+fi
+say "openfortivpn $FORTI_VERSION (kullanıcı $USER_UID olarak çalıştırılarak okundu)."
+
+# --- 8. Uygula (her adım geri alınabilir) -------------------------------------------------------------------------
 # Bu bölüm birkaç saniye sürer ve Ctrl-C ile yarıda kesilemez: taşıma ile kaydı arasında kesilirse yedek kaybolurdu.
 trap '' INT TERM HUP
 APPLY_STARTED=1
@@ -763,23 +907,23 @@ if [ "$DENEME" -eq 1 ]; then
         hak-uyusmaz:timeout) "$PLUTIL" -replace timeout -integer 300 "$AUTHDB_SIM/$RIGHT.plist" ;;
         hak-uyusmaz:class) "$PLUTIL" -replace class -string rule "$AUTHDB_SIM/$RIGHT.plist" ;;
         hak-uyusmaz:group) "$PLUTIL" -replace group -string staff "$AUTHDB_SIM/$RIGHT.plist" ;;
+        # Betiğin beş alanlık denetiminden geçer, yardımcının kuralından kalır.
+        hak-uyusmaz:mechanisms) "$PLUTIL" -insert mechanisms -json '["builtin:authenticate"]' "$AUTHDB_SIM/$RIGHT.plist" ;;
     esac
 fi
 right_read "$STAGE/hak.geri.plist" || die "Yazılan onay hakkı geri okunamadı ($RIGHT)."
 right_matches "$STAGE/hak.geri.plist" || die "Onay hakkı geri okunduğunda beklenen değerlerle uyuşmuyor (class user, group admin, shared false, timeout 0, allow-root false)."
+helper_right_check
 inject hak
 
 say "Servis başlatılıyor..."
 lc bootstrap system "$PLIST" || die "launchctl bootstrap başarısız."
 J_BOOTSTRAPPED=1
 inject servis
-if [ "$DENEME" -eq 0 ]; then
-    tries=0
-    until service_running; do
-        tries=$((tries + 1))
-        [ "$tries" -lt 15 ] || die "Yardımcı servisi 15 sn içinde çalışır duruma gelmedi (launchctl print system/$LABEL)."
-        "$SLEEP" 1
-    done
+if [ "$DENEME" -eq 0 ] || [ -n "$FAKE_SERVICE_DIR" ]; then
+    wait_service_stable
+else
+    plan "launchctl print system/$LABEL (servis kararlılık denetimi: sahte çıktı verilmedi, atlandı)"
 fi
 
 DONE=1

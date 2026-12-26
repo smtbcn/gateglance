@@ -5,7 +5,7 @@
 #
 #   ./Tests/scripts/kurulum-testi.sh
 #
-# Gerekenler: dist/GateGlance.app (./build.sh ile; GG_TEST_APP ile başka yol verilebilir), clang, swiftc.
+# Gerekenler: dist/GateGlance.app (./build.sh ile; GG_TEST_APP ile başka yol verilebilir), clang, swiftc, expect.
 # Tek bölüm denemek için: GG_TEST_ONLY=<işlev adı sonu> (örn. GG_TEST_ONLY=geri_alma).
 set -uo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -61,7 +61,7 @@ section() { printf '\n== %s\n' "$1"; }
 
 # --- Ön koşullar --------------------------------------------------------------------------------------------------
 [ -d "$APP_REAL" ] || { echo "Uygulama yok: $APP_REAL (önce ./build.sh çalıştırın ya da GG_TEST_APP verin)"; exit 2; }
-for tool in clang swiftc codesign plutil otool ditto; do command -v "$tool" >/dev/null || { echo "Gerekli araç yok: $tool"; exit 2; }; done
+for tool in clang swiftc codesign plutil otool ditto expect; do command -v "$tool" >/dev/null || { echo "Gerekli araç yok: $tool"; exit 2; }; done
 
 # Gerçek sistemin başlangıç durumu: test bitince aynı olmalı.
 real_state() {
@@ -75,19 +75,36 @@ real_state() {
 REAL_BEFORE="$(real_state)"
 
 # --- Fikstürler ---------------------------------------------------------------------------------------------------
-build_fake_brew() { # <dizin> <sürüm>
-    local b="$1" ver="$2" w="$T/derleme-$2"
+build_fake_brew() { # <dizin> <sürüm> [iz dosyası: her çalıştırmada uid, argüman, ortam ve klasör izni yazılır]
+    local b="$1" ver="$2" trace="${3:-}" w="$T/derleme-$2"
+    local trace_flag=()
+    [ -z "$trace" ] || trace_flag=(-DTRACE="\"$trace\"")
     /bin/mkdir -p "$w" "$b/Cellar/openssl@3/3.9/lib" "$b/Cellar/openfortivpn/$ver/bin" "$b/opt" "$b/bin" "$b/etc/ca-certificates"
     ln -s "../Cellar/openssl@3/3.9" "$b/opt/openssl@3"
     ln -s "../Cellar/openfortivpn/$ver" "$b/opt/openfortivpn"
     printf 'int fake_crypto_version(void){return 3;}\n' >"$w/crypto.c"
     printf 'int fake_crypto_version(void);\nint fake_ssl_version(void){return fake_crypto_version()+1;}\n' >"$w/ssl.c"
     cat >"$w/forti.c" <<'CSON'
+#include <libgen.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
+extern char **environ;
 int fake_ssl_version(void);
 int main(int argc, char **argv) {
+#ifdef TRACE
+    FILE *f = fopen(TRACE, "a");
+    if (f) {
+        struct stat a, d; char dir[4096]; int n = 0;
+        strncpy(dir, argv[0], sizeof dir - 1); dir[sizeof dir - 1] = 0;
+        for (char **e = environ; *e; e++) n++;
+        int sa = stat(argv[0], &a), sd = stat(dirname(dir), &d);
+        fprintf(f, "uid=%d euid=%d argc=%d arg=%s ortam=%d kip=%o klasor_kip=%o yol=%s\n", (int)getuid(), (int)geteuid(), argc,
+                argc > 1 ? argv[1] : "-", n, sa == 0 ? (unsigned)(a.st_mode & 07777) : 0, sd == 0 ? (unsigned)(d.st_mode & 07777) : 0, argv[0]);
+        fclose(f);
+    }
+#endif
     if (argc > 1 && strcmp(argv[1], "--version") == 0) { printf("%s\n", VER); return fake_ssl_version() > 0 ? 0 : 1; }
     fake_ssl_version();
     sleep(120);
@@ -99,7 +116,7 @@ CSON
         && clang -dynamiclib -o "$b/Cellar/openssl@3/3.9/lib/libssl.3.dylib" "$w/ssl.c" "$b/Cellar/openssl@3/3.9/lib/libcrypto.3.dylib" -install_name "$lib/libssl.3.dylib" -headerpad_max_install_names \
         && install_name_tool -change "$lib/libcrypto.3.dylib" "$b/Cellar/openssl@3/3.9/lib/libcrypto.3.dylib" "$b/Cellar/openssl@3/3.9/lib/libssl.3.dylib" 2>/dev/null \
         && codesign --force --sign - "$b/Cellar/openssl@3/3.9/lib/libssl.3.dylib" >/dev/null 2>&1 \
-        && clang -o "$b/Cellar/openfortivpn/$ver/bin/openfortivpn" "$w/forti.c" -DVER="\"$ver\"" "$lib/libssl.3.dylib" "$lib/libcrypto.3.dylib" -headerpad_max_install_names \
+        && clang -o "$b/Cellar/openfortivpn/$ver/bin/openfortivpn" "$w/forti.c" -DVER="\"$ver\"" ${trace_flag[@]+"${trace_flag[@]}"} "$lib/libssl.3.dylib" "$lib/libcrypto.3.dylib" -headerpad_max_install_names \
         || { echo "Sahte brew derlenemedi"; exit 2; }
     ln -s "../Cellar/openfortivpn/$ver/bin/openfortivpn" "$b/bin/openfortivpn"
     # CA paketi (sistem kökleri okunamazsa yedek); en az 20 sertifika gerekir.
@@ -111,6 +128,7 @@ build_apps() {
     APP="$T/uygulama/GateGlance.app"
     /bin/mkdir -p "$T/uygulama"
     ditto "$APP_REAL" "$APP"
+    HELPER_BIN="$APP/Contents/Library/HelperTools/gateglance-helper"
     BUILD_REAL="$(plutil -extract CFBundleVersion raw -o - "$APP/Contents/Info.plist")"
     local v
     for v in $((BUILD_REAL + 1)) $((BUILD_REAL + 5)) 1; do
@@ -188,6 +206,20 @@ install() { # <kök> <uygulama> [ek bayraklar...]
     if [ -n "${GG_TEST_VERBOSE:-}" ] && [ "$RC" -ne 0 ]; then printf '%s\n' "$OUT" | sed 's/^/      | /'; fi
 }
 
+# Onay sorusunu sahte terminalde (expect) verilen yanıtla geçer: betik etkileşimli terminal ister.
+answer_tty() { # <yanıt> komut...
+    local answer="$1"
+    shift
+    OUT="$(/usr/bin/expect -f "$T/yanit.exp" "$answer" "$@" 2>&1 </dev/null)"
+    RC=$?
+}
+
+line_of() { # <metin> <aranan>: ilk geçtiği satır numarası (yoksa 0)
+    local n
+    n="$(printf '%s\n' "$1" | grep -nF -- "$2" | head -n 1 | cut -d: -f1)"
+    printf '%s' "${n:-0}"
+}
+
 uninstall() { # <kök> [bayraklar...]
     local r="$1"
     shift
@@ -232,6 +264,8 @@ t_betik_sozdizimi() {
     eq "--brew-dizini deneme kipi dışında reddedilir (çıkış kodu)" 2 "$RC"
     OUT="$("$KUR" --deneme-hata arac 2>&1)"; RC=$?
     eq "--deneme-hata deneme kipi dışında reddedilir" 2 "$RC"
+    OUT="$("$KUR" --deneme-servis-ciktisi /x 2>&1)"; RC=$?
+    eq "--deneme-servis-ciktisi deneme kipi dışında reddedilir" 2 "$RC"
     if [ "$(/usr/bin/id -u)" -ne 0 ]; then
         OUT="$("$KUR" --uygulama "$APP" --evet 2>&1 </dev/null)"; RC=$?
         eq "root olmadan üretim kipi reddedilir" 1 "$RC"
@@ -273,6 +307,12 @@ t_sabitler() {
     # Kaynakta kullanılan imza şartı biçimi
     has "şart biçimi: ekip" "$(cat "$SRC/GateGlanceCore/Helper/SigningRequirement.swift")" 'certificate leaf[subject.OU] = '
     has "şart biçimi: cdhash" "$(cat "$SRC/GateGlanceCore/Helper/SigningRequirement.swift")" 'cdhash H\"'
+    # Yardımcının hak denetimi çıkış kodları betiğin beklediğiyle aynı
+    local check="$SRC/GateGlanceHelperCore/RightCheck.swift"
+    has "RightCheck: tanım yok = 3" "$(cat "$check")" "case missing = 3"
+    has "RightCheck: uygun değil = 4" "$(cat "$check")" "case unacceptable = 4"
+    has "kur: 3 tanım yok" "$kur" '3) die "Kurulan yardımcı onay hakkını bulamadı'
+    has "kur: 4 uygun değil" "$kur" '4) die "Onay hakkı kurulan yardımcının kuralından geçmedi'
 }
 
 check_installed_tree() { # <kök> <ad öneki>
@@ -306,6 +346,7 @@ check_installed_tree() { # <kök> <ad öneki>
     check "$n uygulama imzası" codesign --verify --deep --strict "$r/Applications/GateGlance.app"
     eq "$n plist izni" 644 "$(mode_of "$r$(printf '/Library/LaunchDaemons/%s.plist' "$LABEL")")"
     eq "$n artık hazırlık klasörü yok" "" "$(ls -A "$r" | grep '^\.gateglance-kur' || true)"
+    eq "$n artık sürüm denetimi klasörü yok" "" "$(ls -A "$r" | grep '^\.gateglance-surum' || true)"
 }
 
 check_client_json() { # <kök> <uygulama kaynağı> <ad öneki>
@@ -369,6 +410,9 @@ t_temiz_kurulum() {
     has "authorizationdb write yazdırıldı" "$OUT" "[deneme] security authorizationdb write $RIGHT"
     has "chown yazdırıldı" "$OUT" "[deneme] chown"
     hasnt "bootout yok (ilk kurulum)" "$OUT" "launchctl bootout"
+    has "hak kurulan yardımcıya denetletildi" "$OUT" "Onay hakkı kurulan yardımcının kuralından geçti"
+    has "sürüm kullanıcı olarak okundu" "$OUT" "openfortivpn $FORTI_VER (kullanıcı $(/usr/bin/id -u) olarak çalıştırılarak okundu)"
+    has "sahte çıktı yokken servis denetimi atlandığı yazılır" "$OUT" "servis kararlılık denetimi: sahte çıktı verilmedi, atlandı"
     check_installed_tree "$r" "temiz:"
     check_client_json "$r" "$APP" "temiz:"
     check_plist_and_right "$r" "temiz:"
@@ -426,6 +470,9 @@ t_eski_surum() {
     OUT="$("$KUR" --deneme-koku "$r2" --brew-dizini "$old_brew" --uygulama "$APP" --evet 2>&1 </dev/null)"; RC=$?
     eq "openfortivpn 1.23.0 reddedilir" 1 "$RC"
     has "ileti: en az 1.24.0" "$OUT" "en az 1.24.0"
+    has "ileti: hiçbir şey değiştirilmedi" "$OUT" "Hiçbir şey değiştirilmedi"
+    has "eski sürüm onaydan sonra yakalanır (özet önce gösterildi)" "$OUT" "Yapılacaklar"
+    has "özet yoldan okunan sürümü gösterir" "$OUT" "openfortivpn 1.23.0 (Homebrew yolundan; çalıştırılmadı)"
     eq "hiçbir şey kurulmadı" "$empty_before" "$(snap "$r2")"
 }
 
@@ -534,7 +581,7 @@ t_sembolik_bag() {
 
 t_geri_alma() {
     section "Yarıda hata ve geri alma"
-    local steps="arac uygulama client plist hak servis hak-uyusmaz:shared hak-uyusmaz:timeout hak-uyusmaz:class hak-uyusmaz:group hak-uyusmaz:allow-root"
+    local steps="arac uygulama client plist hak servis hak-uyusmaz:shared hak-uyusmaz:timeout hak-uyusmaz:class hak-uyusmaz:mechanisms hak-uyusmaz:group hak-uyusmaz:allow-root"
     local step r before
     # Güncelleme sırasında hata: önceki kurulum aynen geri gelir.
     r="$(new_root geri1)"
@@ -549,7 +596,7 @@ t_geri_alma() {
     done
     has "hak uyuşmazlığı iletisi" "$OUT" "uyuşmuyor"
     # İlk kurulum sırasında hata: iskelet dışında hiçbir şey kalmaz.
-    for step in arac uygulama client hak servis hak-uyusmaz:shared hak-uyusmaz:timeout; do
+    for step in arac uygulama client hak servis hak-uyusmaz:shared hak-uyusmaz:timeout hak-uyusmaz:mechanisms; do
         r="$(new_root "geri2-${step//[:-]/_}")"
         before="$(snap "$r")"
         install "$r" "$APP" --deneme-hata "$step"
@@ -656,6 +703,218 @@ t_acik_tunel() {
     has "kaldırma da bilgi verir" "$OUT" "GateGlance dışında açılmış openfortivpn"
     alive "$ext" && ok "dış süreç kaldırmadan sonra da yaşıyor" || bad "dış süreç kaldırmada öldü"
     stop_child "$ext"
+}
+
+t_hak_denetimi() {
+    section "Yardımcının hak denetimi (--hak-denetle)"
+    local r r2 right d="$T/hak-denetim" before rc
+    r="$(new_root hakdenetim)"
+    install "$r" "$APP"
+    eq "kurulum" 0 "$RC"
+    right="$r/.deneme-authdb/$RIGHT.plist"
+    /bin/mkdir -p "$d/bos"
+    "$HELPER_BIN" --hak-denetle-dosya "$right"; rc=$?
+    eq "betiğin yazdığı tanım yardımcının kuralından geçer" 0 "$rc"
+
+    # security authorizationdb write sonrası authd'nin ekleyeceği alanlarla
+    cp "$right" "$d/security.plist"
+    plutil -insert identifier -string com.apple.security "$d/security.plist"
+    plutil -insert requirement -string 'identifier "com.apple.security" and anchor apple' "$d/security.plist"
+    plutil -insert created -float 791103793.08 "$d/security.plist"
+    plutil -insert modified -float 791103793.08 "$d/security.plist"
+    plutil -insert version -integer 0 "$d/security.plist"
+    "$HELPER_BIN" --hak-denetle-dosya "$d/security.plist"; rc=$?
+    eq "authd'nin yazar alanlarıyla tanım geçer" 0 "$rc"
+
+    # Betiğin beş alanlık kuralından geçen ama yardımcının reddettiği tanımlar
+    cp "$right" "$d/mekanizma.plist"
+    plutil -insert mechanisms -json '["builtin:authenticate"]' "$d/mekanizma.plist"
+    eq "mekanizmalı tanım betiğin alanlarında aynı" "user admin false 0 false" \
+        "$(for k in class group shared timeout allow-root; do plutil -extract "$k" raw -o - "$d/mekanizma.plist"; done | tr '\n' ' ' | sed 's/ $//')"
+    "$HELPER_BIN" --hak-denetle-dosya "$d/mekanizma.plist"; rc=$?
+    eq "fazladan mechanisms: uygun değil (4)" 4 "$rc"
+    cp "$d/security.plist" "$d/veri.plist"
+    plutil -replace requirement -data "+t4MAA==" "$d/veri.plist"
+    "$HELPER_BIN" --hak-denetle-dosya "$d/veri.plist"; rc=$?
+    eq "requirement metin değil: uygun değil (4)" 4 "$rc"
+    "$HELPER_BIN" --hak-denetle-dosya "$d/olmayan.plist"; rc=$?
+    eq "dosya yok: tanım yok (3)" 3 "$rc"
+
+    # Başka argüman kabul edilmez
+    "$HELPER_BIN" --hak-denetle "$right" 2>/dev/null; rc=$?
+    eq "--hak-denetle fazladan argümanla reddedilir (64)" 64 "$rc"
+    "$HELPER_BIN" --hak-denetle-dosya 2>/dev/null; rc=$?
+    eq "--hak-denetle-dosya yolsuz reddedilir (64)" 64 "$rc"
+    "$HELPER_BIN" --bilinmeyen 2>/dev/null; rc=$?
+    eq "bilinmeyen argüman reddedilir (64)" 64 "$rc"
+
+    # Gerçek veritabanı: root olmadan salt okuma; çıktı yok, klasöre yazmaz
+    (cd "$d/bos" && HOME="$d/bos" TMPDIR="$d/bos" "$HELPER_BIN" --hak-denetle >"$d/cikti" 2>&1); rc=$?
+    if /usr/bin/security authorizationdb read "$RIGHT" >/dev/null 2>&1; then
+        check "gerçek hak var: kod 0 ya da 4" test "$rc" -eq 0 -o "$rc" -eq 4
+    else
+        eq "gerçek hak yok: root olmadan tanım yok (3)" 3 "$rc"
+    fi
+    eq "denetim hiçbir şey basmaz" "" "$(cat "$d/cikti")"
+    eq "denetim klasöre yazmaz" "" "$(ls -A "$d/bos")"
+    if [ "$(/usr/bin/id -u)" -ne 0 ]; then
+        OUT="$("$HELPER_BIN" 2>&1)"; rc=$?
+        eq "servis kipi root olmadan reddedilir (78)" 78 "$rc"
+        has "servis kipi iletisi" "$OUT" "root olarak çalışmalıdır"
+    fi
+
+    # Kurulum: betiğin kuralından geçip yardımcınınkinden kalan tanım geri alınır (güncelleme ve ilk kurulum)
+    before="$(snap "$r")"
+    install "$r" "$APP_NEW" --deneme-hata hak-uyusmaz:mechanisms
+    eq "güncelleme: yardımcı reddedince çıkış kodu" 1 "$RC"
+    has "güncelleme: yardımcı kuralı iletisi" "$OUT" "kurulan yardımcının kuralından geçmedi"
+    hasnt "güncelleme: betik kuralı geçmişti" "$OUT" "uyuşmuyor"
+    has "güncelleme: geri alındı" "$OUT" "Önceki hâle dönüldü"
+    eq "güncelleme: önceki hâl birebir" "$before" "$(snap "$r")"
+    r2="$(new_root hakdenetim-ilk)"
+    before="$(snap "$r2")"
+    install "$r2" "$APP" --deneme-hata hak-uyusmaz:mechanisms
+    eq "ilk kurulum: yardımcı reddedince çıkış kodu" 1 "$RC"
+    eq "ilk kurulum: iskelet dışında iz yok" "$before" "$(snap "$r2")"
+}
+
+# launchctl print biçiminde sahte çıktı. İç içe bloklarda yanıltıcı "state = running", "pid = 77" ve "job state"
+# satırları vardır: yalnız servisin kendi (en dış) değerleri sayılmalı.
+svc_out() { # <dosya> <durum> [pid]
+    local f="$1" state="$2" pid="${3:-}"
+    {
+        printf 'system/%s = {\n' "$LABEL"
+        printf '\tactive count = 1\n\tpath = /Library/LaunchDaemons/%s.plist\n\ttype = LaunchDaemon\n' "$LABEL"
+        printf '\tstate = %s\n\n' "$state"
+        printf '\tprogram = %s/gateglance-helper\n' "$TOOL_L"
+        printf '\tdefault environment = {\n\t\tPATH => /usr/bin:/bin:/usr/sbin:/sbin\n\t}\n\n'
+        printf '\tdomain = system\n\truns = 1\n'
+        [ -z "$pid" ] || printf '\tpid = %s\n' "$pid"
+        printf '\tlast exit code = (never exited)\n\n'
+        printf '\tendpoints = {\n\t\t"%s" = {\n\t\t\tport = 0x1703\n\t\t\tstate = running\n\t\t\tpid = 77\n\t\t}\n\t}\n\n' "$LABEL"
+        printf '\tresource coalition = {\n\t\tID = 1\n\t\tstate = active\n\t}\n\n'
+        printf '\tjob state = running\n'
+        printf '}\n'
+    } >"$f"
+}
+
+svc_case() { # <ad> <adım: "durum[:pid]"...> -> SVC_DIR
+    local name="$1" i=0 step
+    shift
+    SVC_DIR="$T/servis-$name"
+    /bin/mkdir -p "$SVC_DIR"
+    for step in "$@"; do
+        i=$((i + 1))
+        case "$step" in
+            *:*) svc_out "$SVC_DIR/$i" "${step%%:*}" "${step#*:}" ;;
+            *) svc_out "$SVC_DIR/$i" "$step" ;;
+        esac
+    done
+}
+
+t_servis_kararliligi() {
+    section "Servis kararlılığı (sahte launchctl çıktısı)"
+    local r before prints
+    # Aynı pid çalışmaya devam ediyor
+    r="$(new_root servis-iyi)"
+    svc_case iyi "running:4242"
+    install "$r" "$APP" --deneme-servis-ciktisi "$SVC_DIR"
+    eq "aynı pid sürüyor: kurulur" 0 "$RC"
+    has "ilk pid yazılır" "$OUT" "Servis çalışıyor (pid 4242)"
+    has "launchctl yalnız yazdırıldı" "$OUT" "[deneme] launchctl print system/$LABEL"
+    eq "iki kez okundu (ilk görülme + kararlılık)" 2 "$(printf '%s\n' "$OUT" | grep -c "^\[deneme\] launchctl print system/$LABEL$")"
+    hasnt "geri alma yok" "$OUT" "Geri alınıyor"
+
+    # Önce başlamamış, sonra çalışıyor ve sürüyor
+    r="$(new_root servis-gec)"
+    svc_case gec "not running" "spawn scheduled" "running:5000"
+    install "$r" "$APP" --deneme-servis-ciktisi "$SVC_DIR"
+    eq "geç başlayıp süren servis: kurulur" 0 "$RC"
+    has "geç başlayanın pid'i" "$OUT" "Servis çalışıyor (pid 5000)"
+
+    # Başarısız durumlar: her birinde kurulum durur ve geri alınır (ilk kurulumda iz kalmaz)
+    local spec name steps
+    for spec in "pid-degisti|running:4242,running:4243" "durdu|running:4242,not running" "bekliyor|running:4242,waiting" \
+        "hic-calismadi|waiting" "pidsiz|running" "pid-bir|running:1"; do
+        name="${spec%%|*}"
+        IFS=, read -r -a steps <<<"${spec#*|}"
+        svc_case "$name" "${steps[@]}"
+        r="$(new_root "servis-$name")"
+        before="$(snap "$r")"
+        install "$r" "$APP" --deneme-servis-ciktisi "$SVC_DIR"
+        eq "$name: çıkış kodu" 1 "$RC"
+        has "$name: geri alındı" "$OUT" "Önceki hâle dönüldü"
+        has "$name: servis durduruldu" "$OUT" "[deneme] launchctl bootout system/$LABEL"
+        eq "$name: iskelet dışında iz yok" "$before" "$(snap "$r")"
+        case "$name" in
+            pid-degisti) has "$name: ileti eski ve yeni pid'i söyler" "$OUT" "önce pid 4242, şimdi durum running, pid 4243" ;;
+            durdu) has "$name: ileti durumu söyler" "$OUT" "önce pid 4242, şimdi durum not running, pid -" ;;
+            bekliyor) has "$name: ileti" "$OUT" "ayakta kalmadı" ;;
+            *) has "$name: ileti" "$OUT" "çalışır duruma gelmedi"
+               prints="$(printf '%s\n' "$OUT" | grep -c "^\[deneme\] launchctl print system/$LABEL$")"
+               eq "$name: 15 kez yoklandı" 15 "$prints" ;;
+        esac
+    done
+
+    # Güncellemede servis ayakta kalmazsa önceki kurulum ve servis geri gelir
+    r="$(new_root servis-guncelle)"
+    install "$r" "$APP"
+    before="$(snap "$r")"
+    svc_case guncelle "running:4242" "not running"
+    install "$r" "$APP_NEW" --deneme-servis-ciktisi "$SVC_DIR"
+    eq "güncelleme: çıkış kodu" 1 "$RC"
+    eq "güncelleme: önceki hâl birebir" "$before" "$(snap "$r")"
+    eq "güncelleme: eski servis yeniden başlatıldı (bootstrap iki kez)" 2 "$(printf '%s\n' "$OUT" | grep -c '\[deneme\] launchctl bootstrap system')"
+}
+
+t_surum_denetimi() {
+    section "openfortivpn sürümü: onaydan sonra, kullanıcı olarak"
+    local trace="$T/iz-surum.txt" brew="$T/brew-iz" r before line me
+    me="$(/usr/bin/id -u)"
+    build_fake_brew "$brew" "$FORTI_VER" "$trace"
+
+    # "Hayır": hiçbir kopya çalışmaz, hiçbir şey değişmez
+    r="$(new_root surum-hayir)"
+    before="$(snap "$r")"
+    answer_tty h "$KUR" --deneme-koku "$r" --brew-dizini "$brew" --uygulama "$APP"
+    eq "hayır: çıkış kodu" 0 "$RC"
+    has "hayır: onay soruldu" "$OUT" "Devam edilsin mi?"
+    has "hayır: vazgeçildi" "$OUT" "Vazgeçildi"
+    has "özet SHA-256'yı onaydan önce gösterir" "$OUT" "SHA-256"
+    has "özet sürümü yoldan, çalıştırmadan gösterir" "$OUT" "openfortivpn $FORTI_VER (Homebrew yolundan; çalıştırılmadı)"
+    check "hayır: openfortivpn hiç çalışmadı (iz yok)" test ! -e "$trace"
+    eq "hayır: hiçbir şey değişmedi" "$before" "$(snap "$r")"
+    eq "hayır: geçici klasör kalmadı" "" "$(ls -A "$r" | grep '^\.gateglance-' || true)"
+
+    # "Evet": kurulum boyunca tek çalıştırma; kullanıcı olarak, yalnız --version, temiz ortam, 0755 ayrı klasör
+    r="$(new_root surum-evet)"
+    answer_tty e "$KUR" --deneme-koku "$r" --brew-dizini "$brew" --uygulama "$APP"
+    eq "evet: çıkış kodu" 0 "$RC"
+    eq "evet: kurulum boyunca tek çalıştırma" 1 "$(wc -l <"$trace" | tr -d ' ')"
+    line="$(cat "$trace")"
+    has "evet: kullanıcı olarak (root değil)" "$line" "uid=$me euid=$me "
+    has "evet: yalnız --version" "$line" "argc=2 arg=--version "
+    has "evet: temiz ortam (PATH, LANG, OPENSSL_CONF)" "$line" "ortam=3 "
+    has "evet: kopya 0755" "$line" " kip=755 "
+    has "evet: klasör 0755" "$line" "klasor_kip=755 "
+    has "evet: ayrı sürüm klasöründen" "$line" "/.gateglance-surum."
+    hasnt "evet: hazırlık klasöründen değil" "$line" "/.gateglance-kur."
+    has "evet: yetki düşürme komutu yazdırıldı" "$OUT" "[deneme] sudo -n -u #$me -- env -i PATH=/usr/bin:/bin LANG=C OPENSSL_CONF=/dev/null"
+    local ask run apply
+    ask="$(line_of "$OUT" "Devam edilsin mi?")"; run="$(line_of "$OUT" "openfortivpn sürümü denetleniyor")"; apply="$(line_of "$OUT" "Araçlar yerleştiriliyor")"
+    check "sıra: onay < sürüm denetimi < ilk değişiklik ($ask < $run < $apply)" test "$ask" -gt 0 -a "$ask" -lt "$run" -a "$run" -lt "$apply"
+    eq "evet: sürüm klasörü kalmadı" "" "$(ls -A "$r" | grep '^\.gateglance-surum' || true)"
+
+    # Sürüm yoldan okunamıyorsa (Cellar dışı) özet yalnız SHA-256 gösterir; denetim yine onaydan sonra yapılır
+    rm -f "$brew/bin/openfortivpn" "$trace"
+    cp "$brew/Cellar/openfortivpn/$FORTI_VER/bin/openfortivpn" "$brew/bin/openfortivpn"
+    r="$(new_root surum-yolsuz)"
+    OUT="$("$KUR" --deneme-koku "$r" --brew-dizini "$brew" --uygulama "$APP" --evet 2>&1 </dev/null)"; RC=$?
+    eq "Cellar dışı: çıkış kodu" 0 "$RC"
+    has "Cellar dışı: özet sürümü bilmediğini söyler" "$OUT" "openfortivpn (sürüm yoldan okunamadı)  SHA-256"
+    hasnt "Cellar dışı: yoldan sürüm yazılmaz" "$OUT" "Homebrew yolundan"
+    has "Cellar dışı: sürüm onaydan sonra okunur" "$OUT" "openfortivpn $FORTI_VER (kullanıcı $me olarak çalıştırılarak okundu)"
+    eq "Cellar dışı: tek çalıştırma" 1 "$(wc -l <"$trace" | tr -d ' ')"
 }
 
 t_kaldirma() {
@@ -780,13 +1039,28 @@ build_fake_brew "$BREW" "$FORTI_VER"
 build_apps
 build_decoders
 build_sleeper
+cat >"$T/yanit.exp" <<'EXPSON'
+set timeout 180
+set answer [lindex $argv 0]
+set cmd [lrange $argv 1 end]
+spawn -noecho {*}$cmd
+expect {
+    "Devam edilsin mi?" { send -- "$answer
+"; exp_continue }
+    timeout { puts "expect: zaman aşımı"; exit 99 }
+    eof
+}
+lassign [wait] pid spawnid os_error value
+exit $value
+EXPSON
 
 T0=$(date +%s)
 if [ -n "${GG_TEST_ONLY:-}" ]; then
     "t_$GG_TEST_ONLY"
 else
     for fn in t_betik_sozdizimi t_sabitler t_temiz_kurulum t_guncelleme t_eski_surum t_eksik_forti t_bozuk_imza t_sembolik_bag \
-        t_geri_alma t_hak_tanimi t_acik_tunel t_kaldirma t_bosluklu_yol t_etkilesim t_gercek_sistem; do
+        t_geri_alma t_hak_tanimi t_hak_denetimi t_servis_kararliligi t_surum_denetimi t_acik_tunel t_kaldirma t_bosluklu_yol \
+        t_etkilesim t_gercek_sistem; do
         "$fn"
     done
 fi

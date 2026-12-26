@@ -24,7 +24,7 @@ less scripts/yardimci-kur.sh
 ./Tests/scripts/kurulum-testi.sh
 ```
 
-Test yaklaşık 40 saniye sürer; her şeyi geçici klasörde yapar, sisteme yazmaz. İsterseniz betiğin ne yazacağını kendiniz de görebilirsiniz:
+Test yaklaşık bir buçuk dakika sürer; her şeyi geçici klasörde yapar, sisteme yazmaz. İsterseniz betiğin ne yazacağını kendiniz de görebilirsiniz:
 
 ```
 mkdir /tmp/gg-kok
@@ -41,7 +41,7 @@ Geri dönüş: `rm -rf /tmp/gg-kok`
 sudo ./scripts/yardimci-kur.sh
 ```
 
-Betik önce neyi nereye kuracağını, kopyaladığı `openfortivpn` sürümünü ve SHA-256 değerlerini yazar, sonra onay ister. Kurulumdan sonra:
+Betik önce neyi nereye kuracağını ve kopyaladığı dosyaların SHA-256 değerlerini yazar, sonra onay ister. `openfortivpn` sürümü bu aşamada yalnız Homebrew yolundan (`Cellar/openfortivpn/<sürüm>`) okunur, kopya çalıştırılmaz; yoldan okunamazsa yalnız SHA-256 görünür. Onay verdikten sonra, sistemde hiçbir şey değişmeden önce, kopya sizin kullanıcınızla (`sudo -n -u "#<uid>"`, root değil) `--version` ile bir kez çalıştırılır. Sürüm 1.24.0'dan eskiyse betik hiçbir şeyi değiştirmeden durur. Kurulumdan sonra:
 
 - Uygulama `/Applications/GateGlance.app` olur, sahibi siz olursunuz.
 - Yardımcı, `openfortivpn` kopyası ve kütüphaneler `/Library/PrivilegedHelperTools/GateGlance/` altına (root) gider.
@@ -49,7 +49,7 @@ Betik önce neyi nereye kuracağını, kopyaladığı `openfortivpn` sürümün�
 - `/Library/LaunchDaemons/com.smtbcn.gateglance.helper.plist` servisi tanımlar, servis başlar.
 - Hassas işlemler için `com.smtbcn.gateglance.hassas` onay hakkı tanımlanır.
 
-Betik yarıda hata verirse yaptıklarını kendisi geri alır. Çalıştıktan sonra servisin ayakta olduğunu görmek için:
+Betik yarıda hata verirse yaptıklarını kendisi geri alır. Onay hakkını yazdıktan sonra hakkı geri okur ve kurulan yardımcıya denetletir (`gateglance-helper --hak-denetle`); yardımcı hakkı kabul etmezse kurulum geri alınır. Servisi başlattıktan sonra ilk gördüğü pid'in 3 saniye sonra hâlâ çalıştığına bakar; servis çöküp yeniden başlıyorsa ya da durduysa yine geri alır. Çalıştıktan sonra servisin ayakta olduğunu görmek için:
 
 ```
 sudo launchctl print system/com.smtbcn.gateglance.helper | grep -E 'state|pid'
@@ -113,7 +113,20 @@ Betik GateGlance tüneli açıksa durur. GateGlance dışında açılmış bir V
 
 Bu noktalar sudo'suz test ortamında denenemedi; ilk kurulumda gözleyin ve takılırsanız bildirin:
 
-- Servis başlıyor mu (1.3'teki `launchctl print` çıktısında `state = running`).
+- Servis ayakta kalıyor mu. Betik "Servis çalışıyor (pid N)" deyip bittiyse birkaç dakika sonra `sudo launchctl print system/com.smtbcn.gateglance.helper | grep -E 'state|pid|runs'` yine `state = running`, aynı pid ve `runs = 1` göstermeli. `runs` artıyorsa yardımcı çöküp yeniden başlıyordur.
+- Onay hakkının sistemdeki hâli. Gerçek kurulumdan sonra salt okuyarak bakın:
+
+  ```
+  security authorizationdb read com.smtbcn.gateglance.hassas
+  /Library/PrivilegedHelperTools/GateGlance/gateglance-helper --hak-denetle; echo $?
+  ```
+
+  İkinci komut sudo istemez ve hiçbir şey yazmaz: `0` uygun, `3` tanım yok, `4` uygun değil. Betik aynı denetimi yaptığı için kurulum bittiyse `0` beklenir; `4` görürseniz hassas işlemler (profilde sunucu ya da sertifika değişikliği, sürüm tanıtma) çalışmaz.
+
+  İlk komutun çıktısında betiğin yazdıkları: `class` user, `group` admin, `shared` false, `timeout` 0, `allow-root` false, `authenticate-user` true, `session-owner` false, `tries` 5 ve `comment`. Sistemin eklemesi beklenenler: `created` ve `modified` (kesirli sayı), `version` (tam sayı), `identifier` (hakkı yazan program, `com.apple.security` olmalı) ve `requirement` (o programın imza şartı, `identifier "com.apple.security" and anchor apple` gibi bir metin). Başka anahtar (`mechanisms`, `rule`, `k-of-n`, `entitled`, `default-prompt` gibi) görünmemeli; görünürse yardımcı hakkı reddeder.
+
+  Bu beklenen değerler çıkarımdır, gerçek bir yazmayla denenmedi. Apple'ın açık kaynak authd kodundaki (Security, `OSX/authd/rule.c`) hakkı dışarı veren işleve ve bu Mac'te başka programların yazdığı hakların salt okunmasına dayanır. Farklı bir alan, tip ya da değer görürseniz iki komutun çıktısını not edip bildirin.
+- Sürüm denetiminde kullanıcıya geçiş (`sudo -n -u "#<uid>"`). Root'tan çağrıldığı için parola sormaması beklenir; sudoers ayarı farklıysa betik "çalıştıramadı" deyip hiçbir şey değiştirmeden durur. Böyle olursa iletiyi bildirin.
 - Sürüm tanıtma ya da hassas işlemde çıkan sistem onay penceresi Touch ID (ya da Mac şifresi) soruyor mu; pencere metni işlemi söylüyor mu.
 - Kasa anahtarı Secure Enclave ile mi yoksa dosyayla mı oluştu (uygulama ayarlarında görünür).
 - Servis durdurulunca ya da güncellenince açık tünelin yaşaması (`AbandonProcessGroup`). Güncellemeyi ilk kez tünel açıkken değil, kapalıyken yapın; `--acik-tunelle-guncelle` ancak bundan sonra kullanılsın.

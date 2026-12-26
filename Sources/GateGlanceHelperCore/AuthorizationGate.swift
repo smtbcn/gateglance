@@ -63,13 +63,20 @@ public enum SensitiveRightDefinition {
     /// Kuralın sonucunu değiştirmeyen kayıt bilgileri: değerlerine bakılmaz.
     static let metadataKeys: Set<String> = ["comment", "created", "modified", "version"]
 
+    /// authd'nin hakkı yazan programı anlatmak için eklediği alanlar: `identifier` o programın imza kimliği,
+    /// `requirement` imza şartının metni (`SecRequirementCopyString`; Security/OSX/authd/rule.c, `rule_copy_to_cfobject`).
+    /// Kurulum `/usr/bin/security` ile yazdığı için kurulu hakta ikisi de bulunur (`com.apple.security`). Onayı kimin
+    /// vereceğini değiştirmezler; değerleri zorunlu tutulmaz ama yalnız metin olabilirler.
+    static let writerKeys: Set<String> = ["identifier", "requirement"]
+
     /// Kurulum betiğinin `security authorizationdb write` ile yazacağı sözlük.
     public static var propertyList: [String: Any] { expected.mapValues(\.propertyListValue) }
 
     /// Tanım tam olarak beklenen kuralı mı veriyor? Saf işlev: sözlüğe bakar, sisteme dokunmaz.
     /// Reddedilenler: tanım yok; beklenen anahtarlardan biri eksik (eksik `timeout`/`shared` varsayılana bırakılmaz),
-    /// farklı tipte ya da farklı değerde; sistem varsayılanı farklı değerde; bilinmeyen anahtar (`rule`, `mechanisms`,
-    /// `entitled` gibi kuralı gevşetebilenler dahil).
+    /// farklı tipte ya da farklı değerde; sistem varsayılanı farklı değerde; yazar alanı (`identifier`, `requirement`)
+    /// metin değil; bilinmeyen anahtar (`rule`, `mechanisms`, `entitled`, `default-prompt` gibi kuralı ya da onay
+    /// penceresini değiştirebilenler dahil).
     public static func isAcceptable(_ definition: [String: Any]?) -> Bool {
         guard let definition else { return false }
         for (key, value) in expected {
@@ -77,6 +84,10 @@ public enum SensitiveRightDefinition {
         }
         for (key, found) in definition where expected[key] == nil {
             if metadataKeys.contains(key) { continue }
+            if writerKeys.contains(key) {
+                guard case .string? = Value(plistValue: found) else { return false }
+                continue
+            }
             if let value = systemDefaults[key] {
                 guard Value(plistValue: found) == value else { return false }
                 continue

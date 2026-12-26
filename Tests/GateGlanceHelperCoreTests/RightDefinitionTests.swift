@@ -24,6 +24,23 @@ final class RightDefinitionTests: XCTestCase {
         return definition
     }
 
+    /// `security authorizationdb write` ile yazılıp geri okunan tanım. authd hakkı yazan programı kayda ekler:
+    /// `identifier` o programın imza kimliği, `requirement` imza şartının metni (Security/OSX/authd/rule.c,
+    /// `rule_copy_to_cfobject`). Biçim bu Mac'te programların yazdığı haklarda okunanla aynı.
+    private var asWrittenBySecurity: [String: Any] {
+        var definition = installed
+        definition["created"] = 791_103_793.08
+        definition["modified"] = 791_103_793.08
+        definition["version"] = 0
+        definition["identifier"] = "com.apple.security"
+        definition["requirement"] = #"identifier "com.apple.security" and anchor apple"#
+        definition["tries"] = 5
+        definition["comment"] = "GateGlance hassas işlem onayı: yönetici doğrulaması, her işlemde ayrı."
+        definition["session-owner"] = false
+        definition["authenticate-user"] = true
+        return definition
+    }
+
     private func with(_ key: String, _ value: Any?, base: [String: Any]? = nil) -> [String: Any] {
         var definition = base ?? asReadBack
         definition[key] = value
@@ -61,6 +78,40 @@ final class RightDefinitionTests: XCTestCase {
         let text = String(decoding: try PropertyListSerialization.data(fromPropertyList: installed, format: .xml, options: 0), as: UTF8.self)
         XCTAssertTrue(text.contains("<key>timeout</key>\n\t<integer>0</integer>"), text)
         XCTAssertTrue(text.contains("<key>shared</key>\n\t<false/>"), text)
+    }
+
+    /// Kurulum betiği hakkı `/usr/bin/security` ile yazar. Yazan programın kaydı reddedilseydi kurulu hak hiç kullanılamazdı.
+    func testDefinitionWrittenBySecurityToolIsAccepted() throws {
+        XCTAssertTrue(Definition.isAcceptable(asWrittenBySecurity), "sözlük")
+        let data = try PropertyListSerialization.data(fromPropertyList: asWrittenBySecurity, format: .xml, options: 0)
+        let back = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        XCTAssertTrue(Definition.isAcceptable(back), "plist'ten okunmuş hâli (CF tipleri)")
+        let binary = try PropertyListSerialization.data(fromPropertyList: asWrittenBySecurity, format: .binary, options: 0)
+        let backBinary = try XCTUnwrap(PropertyListSerialization.propertyList(from: binary, format: nil) as? [String: Any])
+        XCTAssertTrue(Definition.isAcceptable(backBinary), "ikili plist'ten okunmuş hâli")
+    }
+
+    /// Yazan programın değeri zorunlu tutulmaz: başka araçla yazılmış ya da boş metin de geçer, alanlar hiç olmayabilir.
+    func testWriterFieldsAcceptAnyText() {
+        for value in ["com.example.baska", "", "iki\nsatır"] {
+            XCTAssertTrue(Definition.isAcceptable(with("identifier", value, base: asWrittenBySecurity)), "identifier '\(value)'")
+            XCTAssertTrue(Definition.isAcceptable(with("requirement", value, base: asWrittenBySecurity)), "requirement '\(value)'")
+        }
+        XCTAssertTrue(Definition.isAcceptable(with("identifier", nil, base: with("requirement", nil, base: asWrittenBySecurity))))
+    }
+
+    /// Bu Mac'te bir programın yazdığı gerçek hak (salt okuma): yazar alanları değer ve CF tipleriyle kopyalanınca tanım
+    /// kabul edilir; authd'nin döndürdüğü anahtarların hepsi kuralın bildiği anahtarlardır. Böyle hak yoksa atlanır.
+    func testWriterFieldsFromRealProgramWrittenRightAreAccepted() throws {
+        let candidates = ["com.apple.dt.instruments.process.analysis", "com.apple.dt.instruments.process.kill"]
+        let found = candidates.lazy.compactMap { Definition.current(of: $0) }.first { $0["identifier"] != nil && $0["requirement"] != nil }
+        guard let real = found else { throw XCTSkip("bu Mac'te identifier/requirement taşıyan program hakkı yok") }
+        var definition = installed
+        for key in ["identifier", "requirement", "created", "modified", "version"] { definition[key] = real[key] }
+        XCTAssertTrue(Definition.isAcceptable(definition))
+        let known = Set(Definition.expected.keys).union(Definition.systemDefaults.keys).union(Definition.metadataKeys)
+            .union(["identifier", "requirement", "tries"])
+        XCTAssertEqual(Set(real.keys).subtracting(known), [], "authd'nin döndürdüğü bilinmeyen anahtar")
     }
 
     // MARK: Ret
@@ -121,10 +172,21 @@ final class RightDefinitionTests: XCTestCase {
             ("rule", ["allow"]), ("k-of-n", 1), ("mechanisms", ["builtin:authenticate"]),
             ("entitled", true), ("entitled-group", true), ("vpn-entitled-group", true),
             ("extract-password", true), ("password-only", true), ("require-apple-signed", true),
-            ("identifier", "com.example.baska"), ("requirement", Data([1, 2, 3])), ("bilinmeyen", "x"),
+            ("default-prompt", ["": "Başka bir onay metni"]), ("default-button", ["": "Tamam"]),
+            ("Identifier", "com.apple.security"), ("bilinmeyen", "x"),
         ]
         for (key, value) in cases {
             assertRefused(with(key, value), "fazladan: \(key)")
+            assertRefused(with(key, value, base: asWrittenBySecurity), "security ile yazılmış tanımda fazladan: \(key)")
+        }
+    }
+
+    /// `identifier` ve `requirement` yalnız metin olabilir: authd şartı `SecRequirementCopyString` ile metne çevirip döndürür.
+    func testWriterFieldsWithWrongTypeAreRefused() {
+        let wrong: [Any] = [Data([0xfa, 0xde, 0x0c, 0x00]), 1, 0, true, false, 1.5, ["com.apple.security"], ["a": "b"], Date()]
+        for value in wrong {
+            assertRefused(with("identifier", value, base: asWrittenBySecurity), "identifier \(type(of: value))")
+            assertRefused(with("requirement", value, base: asWrittenBySecurity), "requirement \(type(of: value))")
         }
     }
 

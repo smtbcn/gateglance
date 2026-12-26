@@ -20,7 +20,8 @@ let package = Package(
             dependencies: ["GateGlanceCore"],
             path: "Sources/GateGlanceHelperCore"
         ),
-        // Yalnız `main`: yollar sabittir, ortam ya da argümanla değişmez, root değilse çıkar.
+        // Yalnız `main`: servis kipinde yollar sabittir, ortam ya da argümanla değişmez, root değilse çıkar.
+        // Tek ek kip salt okunur onay hakkı denetimidir (--hak-denetle, --hak-denetle-dosya).
         .executableTarget(
             name: "gateglance-helper",
             dependencies: ["GateGlanceHelperCore"],
