@@ -45,6 +45,11 @@ let package = Package(
             path: "Sources/GateGlance"
         ),
         .testTarget(
+            name: "GateGlanceTests",
+            dependencies: ["GateGlance", "GateGlanceCore"],
+            path: "Tests/GateGlanceTests"
+        ),
+        .testTarget(
             name: "GateGlanceCoreTests",
             dependencies: ["GateGlanceCore"],
             path: "Tests/GateGlanceCoreTests"

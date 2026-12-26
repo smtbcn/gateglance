@@ -1,7 +1,7 @@
 # GateGlance
 
 Menü çubuğunda yaşayan, açık kaynaklı bir macOS VPN denetleyicisi. Tek tıkla VPN'i açıp kapatır,
-durumu simgenin şeklinden ve renginden gösterir. Arayüz Türkçedir. Dış bağımlılık yoktur
+durumu simgenin şeklinden gösterir. Arayüz Türkçedir. Dış bağımlılık yoktur
 (Swift Package, SwiftUI + AppKit).
 
 ## Durum
@@ -13,7 +13,8 @@ diske profil ya da şifre yazmaz.
 ## Ne yapar
 
 - Menü çubuğu simgesi: kapalı, açılıyor, açık, kapanıyor, koptu, hata ve dışarıdan açık durumlarını
-  hem renkle hem şekille ayırır. Hareketi Azalt açıksa simge yanıp sönmez.
+  şekille ayırır; rengi menü çubuğuna uyar. Hareketi Azalt açıksa simge hareket etmez. Uygulama simgesinin
+  kaynağı `Resources/Icon/` altındadır; `Resources/Icon/build-icon.sh` ile `AppIcon.icns` yeniden üretilir.
 - Simgeye sol ya da sağ tık (Ctrl+tık, klavye ve VoiceOver dahil) paneli açar ya da kapatır.
   VPN panelde profilin anahtarıyla açılıp kapanır.
 - Panel yukarıdan aşağıya şöyle kurulur:

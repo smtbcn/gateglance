@@ -268,11 +268,11 @@ Durumlar: Kapalı, Açılıyor, Açık, Kapanıyor, Koptu, Hata, Dışarıdan a�
 
 | Olay | Davranış |
 |---|---|
-| `Tunnel is up and running` satırı [B] | Açık, simge yeşil |
+| `Tunnel is up and running` satırı [B] | Açık, simge dolu |
 | Yanlış şifre (`Could not authenticate`) [B] | Hata. Kendiliğinden yeniden denenmez, hesap kilitlenmesin. |
 | Sertifika değişti (`certificate validation failed`) [B] | Hata. Eski ve yeni parmak izi yan yana gösterilir, yenisi ancak kullanıcı onayıyla kaydedilir. |
-| Uyku-uyanma, ağ değişimi | Süreç ve `ppp` arayüzü denetlenir. Kopmuşsa "Koptu": simge turuncu olur ve macOS bildirimi gelir. Kendiliğinden yeniden bağlanmaz. |
-| Tünel sessizce ölür | `openfortivpn`, `pppd`'yi canlılık denetimi olmadan başlatıyor [B]. Profile isteğe bağlı "denetim adresi" (adres:port) eklenir; yanıt yoksa simge turuncu olur. |
+| Uyku-uyanma, ağ değişimi | Süreç ve `ppp` arayüzü denetlenir. Kopmuşsa "Koptu": simgede ünlem çıkar ve macOS bildirimi gelir. Kendiliğinden yeniden bağlanmaz. |
+| Tünel sessizce ölür | `openfortivpn`, `pppd`'yi canlılık denetimi olmadan başlatıyor [B]. Profile isteğe bağlı "denetim adresi" (adres:port) eklenir; yanıt yoksa simgede üç nokta çıkar. |
 | Uygulama çöker veya kapanır | VPN açık kalır, uygulama açılınca durumu yardımcıdan alır. |
 | Yardımcı çöker | launchd yeniden başlatır. Tünel sürer, yardımcı süreci kayıtlı numara ve başlangıç zamanıyla yeniden sahiplenir. Sahiplenme, aynı süreçte denetleyici yeniden kurularak sahte süreçle denendi [Ö]; launchd yeniden başlatması 1c'de denenecek [T]. |
 | Kapatma | Yalnız kendi başlattığı sürece SIGTERM. `openfortivpn` rotaları geri alır [B]. 10 saniyede kapanmazsa uyarı çıkar; zorla kapatma rota temizliğini atlattığı için ayrıca sorulur. |
@@ -299,7 +299,7 @@ Yardımcı çağrıları: `liste`, `vpnKaydet`, `vpnSil`, `vpnAç(id)`, `vpnKapa
 
 ## 9. Ekranlar
 
-1. **Menü çubuğu simgesi.** Kapalı: sistem renginde. Açılıyor: hareketli. Açık: yeşil. Koptu veya yanıt yok: turuncu. Hata: kırmızı. Durum simge şekliyle de ayrılır. Sol ya da sağ tık paneli açar/kapatır; VPN yalnız paneldeki anahtarla açılıp kapanır.
+1. **Menü çubuğu simgesi.** Tünel kemeri; rengi sistem verir, durum şekille ayrılır. Kapalı: boş kemer. Açılıyor: raflar dolar. Açık: dolu kemer, ışık yanık. Koptu: ünlem. Yanıt yok: üç nokta. Hata: çarpı. Dışarıdan açık: dolu kemerde ok. Sol ya da sağ tık paneli açar/kapatır; VPN yalnız paneldeki anahtarla açılıp kapanır.
 2. **Panel** (330 pt, MacGlance görünümü). Üstte VPN profilleri ve anahtarları, altında SSH sunucuları: ad, kip rozeti, erişim anahtarı. En altta Ayarlar ve Çıkış.
 3. **VPN profili penceresi.** Ad, adres, port, kullanıcı, şifre, parmak izi, denetim adresi.
 4. **Sunucu penceresi.** Kısa ad, adres, port, kullanıcı, kip, şifre, anahtar yükleme, varsa "Anahtarla atlanabilir" uyarısı.

@@ -3,59 +3,14 @@ import Combine
 import GateGlanceCore
 import SwiftUI
 
-/// Menü çubuğu simgesi: durum şekille ve renkle ayrılır.
+/// Menü çubuğu simgesi: her durumun biçimi farklıdır, renk kullanılmaz (şablon; rengi sistem verir).
 enum StatusIcon {
-    /// `frame` 1: açılıyor/kapanıyor animasyonunun sönük karesi.
+    /// `frame` 1: açılıyor/kapanıyor animasyonunun ikinci karesi.
     @MainActor
     static func image(for kind: StatusIconKind, frame: Int = 0, accessibilityLabel: String? = nil) -> NSImage {
-        let symbol = symbolName(for: kind)
-        let base = NSImage(systemSymbolName: symbol, accessibilityDescription: accessibilityLabel)
-            ?? NSImage(systemSymbolName: "shield", accessibilityDescription: accessibilityLabel)
-            ?? NSImage()
-        let result: NSImage
-        if let color = color(for: kind) {
-            // Dolgu renkli, içindeki işaret (tik, ünlem, çarpı) beyaz: durum renkten bağımsız da okunur.
-            let configuration = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold, scale: .medium)
-                .applying(NSImage.SymbolConfiguration(paletteColors: [.white, color]))
-            result = base.withSymbolConfiguration(configuration) ?? base
-            result.isTemplate = false
-        } else {
-            let plain = base.withSymbolConfiguration(
-                NSImage.SymbolConfiguration(pointSize: 15, weight: .regular, scale: .medium)
-            ) ?? base
-            if frame == 0 {
-                result = plain
-            } else {
-                result = NSImage(size: plain.size, flipped: false) { rect in
-                    plain.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 0.35)
-                    return true
-                }
-            }
-            result.isTemplate = true
-        }
-        result.accessibilityDescription = accessibilityLabel
-        return result
-    }
-
-    static func symbolName(for kind: StatusIconKind) -> String {
-        switch kind {
-        case .noProfile, .off: return "shield"
-        case .connecting, .disconnecting: return "shield.lefthalf.filled"
-        case .on: return "checkmark.shield.fill"
-        case .dropped, .noResponse: return "exclamationmark.shield.fill"
-        case .failed: return "xmark.shield.fill"
-        case .external: return "network.badge.shield.half.filled"
-        }
-    }
-
-    /// nil: şablon (sistem rengi).
-    static func color(for kind: StatusIconKind) -> NSColor? {
-        switch kind {
-        case .on, .external: return .systemGreen
-        case .dropped, .noResponse: return .systemOrange
-        case .failed: return .systemRed
-        case .off, .noProfile, .connecting, .disconnecting: return nil
-        }
+        let image = GateIcon.image(for: kind, frame: frame)
+        image.accessibilityDescription = accessibilityLabel
+        return image
     }
 
     static func animates(_ kind: StatusIconKind) -> Bool {
@@ -145,7 +100,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         button.title = ""
     }
 
-    /// Açılıyor/kapanıyor sırasında simge hafifçe yanıp söner; Hareketi Azalt açıksa sabit kalır.
+    /// Açılıyor/kapanıyor sırasında raflar dolar ya da boşalır; Hareketi Azalt açıksa sabit kalır.
     private func updateAnimation(for kind: StatusIconKind) {
         animationTimer?.invalidate()
         animationTimer = nil

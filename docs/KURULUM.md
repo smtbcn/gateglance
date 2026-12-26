@@ -84,7 +84,7 @@ Geri dönüş: GateGlance'te anahtarı kapatın, sonra bugün kullandığınız 
 
 ### 1.6 Kontrol
 
-- Panelde durum "Bağlı", simge yeşil.
+- Panelde durum "Bağlı", simge dolu (kemerin içinde raflar ve ışık).
 - Erişmek istediğiniz iç adrese gidebiliyorsunuz.
 - Anahtarı kapatınca bağlantı gidiyor ve eski ağ ayarlarınız (rotalar, DNS) geri geliyor.
 - GateGlance'i kapatıp açın: VPN açıksa panel hâlâ "Bağlı" göstermeli.

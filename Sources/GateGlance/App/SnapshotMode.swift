@@ -241,8 +241,8 @@ enum SnapshotMode {
     /// Tüm menü çubuğu simgeleri, menü çubuğu zemini üzerinde, altlarında adlarıyla.
     private static func writeMenuBar(appearance: NSAppearance, dark: Bool, to url: URL) {
         let items: [(String, StatusIconKind, Int)] = [
-            ("Kapalı", .off, 0), ("Açılıyor", .connecting, 0), ("Açılıyor (sönük)", .connecting, 1), ("Açık", .on, 0),
-            ("Kapanıyor", .disconnecting, 0), ("Koptu", .dropped, 0), ("Yanıt yok", .noResponse, 0), ("Hata", .failed, 0),
+            ("Kapalı", .off, 0), ("Açılıyor", .connecting, 0), ("Açılıyor 2", .connecting, 1), ("Açık", .on, 0),
+            ("Kapanıyor", .disconnecting, 0), ("Kapanıyor 2", .disconnecting, 1), ("Koptu", .dropped, 0), ("Yanıt yok", .noResponse, 0), ("Hata", .failed, 0),
             ("Dışarıdan açık", .external, 0), ("Profil yok", .noProfile, 0),
         ]
         let cell: CGFloat = 78
