@@ -7,7 +7,93 @@ import Security
 public protocol AuthorizationGate: Sendable {
     /// `externalForm`: uygulamanın `AuthorizationMakeExternalForm` ile verdiği 32 bayt.
     /// `prompt`: onay penceresinde görünen, hangi işlemin onaylandığını söyleyen metin.
-    func verify(_ externalForm: Data?, right: String, prompt: String) async -> Bool
+    /// Hakkın sistemdeki tanımı yoksa ya da beklenenden farklıysa onay sorulmadan `VPNServiceError.setupIncomplete` atar.
+    func verify(_ externalForm: Data?, right: String, prompt: String) async throws -> Bool
+}
+
+/// Hassas hakkın authorizationdb'deki tanımı. Beklenen değerler yalnız burada durur; kurulum betiği
+/// aynı değerleri yazar (`propertyList`), yardımcı hakkı kullanmadan önce tanımı bunlarla karşılaştırır.
+public enum SensitiveRightDefinition {
+    /// Tanımdaki bir değer. Plist tipleri ayrı tutulur: `false` ile `0`, `"0"` ile `0` aynı sayılmaz.
+    public enum Value: Equatable, Sendable {
+        case string(String)
+        case bool(Bool)
+        case integer(Int64)
+
+        init?(plistValue value: Any) {
+            if let number = value as? NSNumber {
+                if CFGetTypeID(number) == CFBooleanGetTypeID() {
+                    self = .bool(number.boolValue)
+                } else if CFNumberIsFloatType(number) {
+                    return nil
+                } else {
+                    self = .integer(number.int64Value)
+                }
+                return
+            }
+            guard let string = value as? String else { return nil }
+            self = .string(string)
+        }
+
+        var propertyListValue: Any {
+            switch self {
+            case .string(let value): return value
+            case .bool(let value): return value
+            case .integer(let value): return value
+            }
+        }
+    }
+
+    /// Her işlem ayrı onaylanır (`timeout` 0, `shared` false); onayı yalnız yönetici grubundan bir kullanıcı verir
+    /// (`class` user, `group` admin); root çağıran da onaysız geçemez (`allow-root` false).
+    public static let expected: [String: Value] = [
+        "class": .string("user"),
+        "group": .string("admin"),
+        "shared": .bool(false),
+        "timeout": .integer(0),
+        "allow-root": .bool(false),
+    ]
+
+    /// Sistemin her kullanıcı kuralına kendiliğinden eklediği anahtarlar: yalnız bu (varsayılan) değerlerle kabul edilir.
+    static let systemDefaults: [String: Value] = [
+        "authenticate-user": .bool(true),
+        "session-owner": .bool(false),
+    ]
+
+    /// Kuralın sonucunu değiştirmeyen kayıt bilgileri: değerlerine bakılmaz.
+    static let metadataKeys: Set<String> = ["comment", "created", "modified", "version"]
+
+    /// Kurulum betiğinin `security authorizationdb write` ile yazacağı sözlük.
+    public static var propertyList: [String: Any] { expected.mapValues(\.propertyListValue) }
+
+    /// Tanım tam olarak beklenen kuralı mı veriyor? Saf işlev: sözlüğe bakar, sisteme dokunmaz.
+    /// Reddedilenler: tanım yok; beklenen anahtarlardan biri eksik (eksik `timeout`/`shared` varsayılana bırakılmaz),
+    /// farklı tipte ya da farklı değerde; sistem varsayılanı farklı değerde; bilinmeyen anahtar (`rule`, `mechanisms`,
+    /// `entitled` gibi kuralı gevşetebilenler dahil).
+    public static func isAcceptable(_ definition: [String: Any]?) -> Bool {
+        guard let definition else { return false }
+        for (key, value) in expected {
+            guard let found = definition[key], Value(plistValue: found) == value else { return false }
+        }
+        for (key, found) in definition where expected[key] == nil {
+            if metadataKeys.contains(key) { continue }
+            if let value = systemDefaults[key] {
+                guard Value(plistValue: found) == value else { return false }
+                continue
+            }
+            // Parola deneme sayısı: sistem kendisi ekler (10000); kuralı gevşetmez, yalnız pozitif tam sayı olmalı.
+            if key == "tries", case .integer(let count)? = Value(plistValue: found), count > 0 { continue }
+            return false
+        }
+        return true
+    }
+
+    /// authorizationdb'den salt okuma (`AuthorizationRightGet`). Tanım yoksa ya da okunamazsa nil.
+    public static func current(of right: String) -> [String: Any]? {
+        var definition: CFDictionary?
+        guard AuthorizationRightGet(right, &definition) == errAuthorizationSuccess, let definition else { return nil }
+        return definition as? [String: Any]
+    }
 }
 
 /// Authorization Services ile doğrular. Onay penceresini yardımcının isteğiyle sistem gösterir: hak `timeout=0`
@@ -15,18 +101,35 @@ public protocol AuthorizationGate: Sendable {
 /// Uygulamanın dış biçimi yalnız pencerenin hangi oturumda açılacağını belirler.
 public struct SystemAuthorizationGate: AuthorizationGate {
     private let interactive: Bool
+    private var readDefinition: @Sendable (String) -> [String: Any]? = { SensitiveRightDefinition.current(of: $0) }
 
     /// `interactive: false`: pencere açılmaz, onay gerekiyorsa reddedilir (testler).
     public init(interactive: Bool = true) {
         self.interactive = interactive
     }
 
+    /// Testler: hak tanımını sistem yerine verilen işlevden okuyan kopya.
+    func readingDefinition(_ reader: @escaping @Sendable (String) -> [String: Any]?) -> SystemAuthorizationGate {
+        var copy = self
+        copy.readDefinition = reader
+        return copy
+    }
+
     /// Pencere açıkken bekler; çağıran aktörü tıkamasın diye ayrı bir kuyrukta çalışır (bu sırada VPN kapatılabilir).
-    public func verify(_ externalForm: Data?, right: String, prompt: String) async -> Bool {
-        guard let externalForm, externalForm.count == MemoryLayout<AuthorizationExternalForm>.size else { return false }
+    /// Hak tanımı formdan önce denetlenir: tanımsız hak sistemin varsayılan kuralına düşer, o yüzden hiç kullanılmaz.
+    public func verify(_ externalForm: Data?, right: String, prompt: String) async throws -> Bool {
         let interactive = self.interactive
-        return await withCheckedContinuation { continuation in
+        let readDefinition = self.readDefinition
+        return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
+                guard SensitiveRightDefinition.isAcceptable(readDefinition(right)) else {
+                    continuation.resume(throwing: VPNServiceError.setupIncomplete)
+                    return
+                }
+                guard let externalForm, externalForm.count == MemoryLayout<AuthorizationExternalForm>.size else {
+                    continuation.resume(returning: false)
+                    return
+                }
                 continuation.resume(returning: Self.check(externalForm, right: right, prompt: prompt, interactive: interactive))
             }
         }

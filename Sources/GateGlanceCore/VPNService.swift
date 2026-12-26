@@ -14,6 +14,10 @@ public enum VPNServiceError: Error, Equatable, Sendable {
     case helperUnavailable
     /// Zorla kapatma yalnız kapanmayan tünel için.
     case notStuck
+    /// Çalışan süreçlerin listesi alınamadı: başka VPN açık olup olmadığı bilinmiyor, bağlantı açılmadı.
+    case processListUnavailable
+    /// Hassas hakkın sistemdeki tanımı yok ya da beklenenden farklı: onay sorulmadan reddedildi.
+    case setupIncomplete
 
     public var message: String {
         switch self {
@@ -28,6 +32,8 @@ public enum VPNServiceError: Error, Equatable, Sendable {
         case .vaultUnavailable: return "Kasa açılamadı. Kasa dosyasının üzerine yazılmadı."
         case .helperUnavailable: return "Yardımcıya ulaşılamadı."
         case .notStuck: return "Zorla kapatma yalnız kapanmayan bağlantı için kullanılır."
+        case .processListUnavailable: return "Başka bir VPN açık mı denetlenemedi. Bağlantı açılmadı, yeniden deneyin."
+        case .setupIncomplete: return "Kurulum eksik: sistem onayı tanımlı değil. Yardımcıyı yeniden kurun."
         }
     }
 }

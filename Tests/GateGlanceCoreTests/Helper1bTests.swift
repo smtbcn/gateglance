@@ -265,6 +265,7 @@ final class WireTests: XCTestCase {
         let errors: [VPNServiceError] = [
             .notFound, .passwordMissing, .externalActive, .alreadyActive, .profileInUse,
             .authorizationRequired, .vaultUnavailable, .helperUnavailable, .notStuck,
+            .processListUnavailable, .setupIncomplete,
             .invalid([.host: "Adres boş olamaz.", .password: "Şifre boş olamaz."]),
         ]
         for error in errors {

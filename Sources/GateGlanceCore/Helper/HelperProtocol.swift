@@ -4,7 +4,8 @@ import Foundation
 public enum HelperServiceNames {
     public static let main = "com.smtbcn.gateglance.helper"
     public static let registration = "com.smtbcn.gateglance.helper.tanit"
-    /// Hassas işlemlerin Authorization Services hakkı. Tanımını 1c kurulum betiği yazar.
+    /// Hassas işlemlerin Authorization Services hakkı. Tanımını 1c kurulum betiği yazar; beklenen değerler
+    /// `SensitiveRightDefinition.expected` (GateGlanceHelperCore) içindedir, yardımcı başka tanımla hakkı kullanmaz.
     public static let sensitiveRight = "com.smtbcn.gateglance.hassas"
 }
 

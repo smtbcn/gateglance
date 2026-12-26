@@ -112,6 +112,16 @@ final class RegistrarTests: XCTestCase {
         XCTAssertEqual(gate.timesAsked, 1)
     }
 
+    /// Hak tanımı eksikse kayıt yazılmaz ve kullanıcıya "onaylanamadı" yerine kurulum iletisi gider.
+    func testMissingRightDefinitionIsReportedAsSetupProblem() async throws {
+        let gate = RecordingGate()
+        gate.setSetupMissing(true)
+        let error = await refusal(registrar(team: team, gate: gate))
+        XCTAssertEqual(error, .setupIncomplete)
+        XCTAssertEqual(error?.wire.serviceError, .setupIncomplete)
+        XCTAssertNil(stored(), "kurulum eksikken kayıt yazılmaz")
+    }
+
     func testClosedForAdHocInstall() async throws {
         let gate = RecordingGate()
         let adHoc = registrar(team: nil, gate: gate)
@@ -368,19 +378,12 @@ final class RegistrarTests: XCTestCase {
 /// penceresi açar (`AuthorizationPromptSafetyTests` kaynak taramasıyla denetler).
 final class AuthorizationGateTests: XCTestCase {
     private let right = HelperServiceNames.sensitiveRight
-    private let gate = SystemAuthorizationGate(interactive: false)
+    /// Hak tanımı beklenen değerlerde okunuyormuş gibi: form ve sistem onayı yolu sınanır.
+    private let gate = SystemAuthorizationGate(interactive: false).readingDefinition { _ in SensitiveRightDefinition.propertyList }
     private let prompt = "GateGlance testi: bu metin hiçbir pencerede görünmemeli."
 
-    func testMalformedFormsAreRefused() async {
-        let forms: [Data?] = [nil, Data(), Data(count: 31), Data(count: 33), Data(count: 32), Data((0..<32).map { UInt8($0) })]
-        for form in forms {
-            let allowed = await gate.verify(form, right: right, prompt: prompt)
-            XCTAssertFalse(allowed, "form boyu: \(form.map { String($0.count) } ?? "nil")")
-        }
-    }
-
-    /// Geçerli ama hiçbir hak taşımayan yetki: etkileşimsiz istek reddedilir (arayüz gösterilmez, sistem ayarına dokunulmaz).
-    func testValidButUnprivilegedReferenceIsRefusedWithoutPrompt() async throws {
+    /// Geçerli ama hiçbir hak taşımayan yetkinin dış biçimi (sistem ayarına dokunmaz).
+    private func unprivilegedForm() throws -> Data {
         var reference: AuthorizationRef?
         XCTAssertEqual(AuthorizationCreate(nil, nil, [], &reference), errAuthorizationSuccess)
         let ref = try XCTUnwrap(reference)
@@ -389,7 +392,73 @@ final class AuthorizationGateTests: XCTestCase {
         XCTAssertEqual(AuthorizationMakeExternalForm(ref, &form), errAuthorizationSuccess)
         let data = withUnsafeBytes(of: &form) { Data($0) }
         XCTAssertEqual(data.count, 32)
-        let allowed = await gate.verify(data, right: right, prompt: prompt)
+        return data
+    }
+
+    func testMalformedFormsAreRefused() async throws {
+        let forms: [Data?] = [nil, Data(), Data(count: 31), Data(count: 33), Data(count: 32), Data((0..<32).map { UInt8($0) })]
+        for form in forms {
+            let allowed = try await gate.verify(form, right: right, prompt: prompt)
+            XCTAssertFalse(allowed, "form boyu: \(form.map { String($0.count) } ?? "nil")")
+        }
+    }
+
+    /// Geçerli ama hiçbir hak taşımayan yetki: etkileşimsiz istek reddedilir (arayüz gösterilmez, sistem ayarına dokunulmaz).
+    func testValidButUnprivilegedReferenceIsRefusedWithoutPrompt() async throws {
+        let allowed = try await gate.verify(try unprivilegedForm(), right: right, prompt: prompt)
         XCTAssertFalse(allowed)
     }
+
+    /// Tanım yoksa ya da beklenenden farklıysa geçerli formla bile onay sorulmaz; ileti "kurulum eksik" olur.
+    func testMissingOrWrongDefinitionRefusesBeforeAnyApproval() async throws {
+        let form = try unprivilegedForm()
+        var shared = SensitiveRightDefinition.propertyList
+        shared["shared"] = true
+        let readers: [(String, @Sendable (String) -> [String: Any]?)] = [
+            ("tanım yok", { _ in nil }),
+            ("shared true", { [shared] _ in shared }),
+        ]
+        for (name, reader) in readers {
+            let refusing = SystemAuthorizationGate(interactive: false).readingDefinition(reader)
+            do {
+                let allowed = try await refusing.verify(form, right: right, prompt: prompt)
+                XCTFail("\(name): onay sorulmadan reddedilmeliydi, sonuç \(allowed)")
+            } catch {
+                XCTAssertEqual(error as? VPNServiceError, .setupIncomplete, name)
+            }
+        }
+    }
+
+    /// Kapı tanımı sorulan hakkın adıyla okur.
+    func testDefinitionIsReadForTheRequestedRight() async throws {
+        let asked = AskedRights()
+        let reading = SystemAuthorizationGate(interactive: false).readingDefinition { name in
+            asked.add(name)
+            return nil
+        }
+        _ = try? await reading.verify(try unprivilegedForm(), right: right, prompt: prompt)
+        XCTAssertEqual(asked.all, [right])
+    }
+
+    /// Bu Mac'teki gerçek authorizationdb (salt okuma). Hak tanımlı değilse kapı onay sormadan "kurulum eksik" der;
+    /// tanım beklenen değerlerdeyse hak taşımayan yetki yine reddedilir. İki durumda da onay verilmez.
+    func testRealGateWithRealDatabaseNeverApprovesAndReportsMissingSetup() async throws {
+        let real = SystemAuthorizationGate(interactive: false)
+        let installed = SensitiveRightDefinition.isAcceptable(SensitiveRightDefinition.current(of: right))
+        do {
+            let allowed = try await real.verify(try unprivilegedForm(), right: right, prompt: prompt)
+            XCTAssertTrue(installed, "tanım eksikken reddetmek yerine sonuç döndü: \(allowed)")
+            XCTAssertFalse(allowed)
+        } catch {
+            XCTAssertFalse(installed, "tanım doğruyken beklenmeyen hata: \(error)")
+            XCTAssertEqual(error as? VPNServiceError, .setupIncomplete)
+        }
+    }
+}
+
+private final class AskedRights: @unchecked Sendable {
+    private let lock = NSLock()
+    private var names: [String] = []
+    func add(_ name: String) { lock.lock(); names.append(name); lock.unlock() }
+    var all: [String] { lock.lock(); defer { lock.unlock() }; return names }
 }

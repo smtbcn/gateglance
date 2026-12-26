@@ -84,7 +84,8 @@ public actor TunnelController {
     // MARK: Başlatma
 
     /// Yardımcı açılırken: pid dosyasındaki süreç eşleşiyorsa sahiplenir; eşleşmiyorsa dosyayı siler
-    /// ve hiçbir sürece sinyal yollamaz. Sonra izlemeyi başlatır.
+    /// ve hiçbir sürece sinyal yollamaz. Kimlik okunamıyorsa dosya kalır, sahiplenme sonraki açılışa bırakılır.
+    /// Sonra izlemeyi başlatır.
     public func start() {
         recover()
         refreshExternal()
@@ -117,7 +118,14 @@ public actor TunnelController {
             record = nil
         }
         guard FileSecurity.exists(paths.pidFile.path) else { return }
-        guard let record, let current = inspector.identity(of: record.identity.pid),
+        let current: ProcessIdentity?
+        do {
+            current = try record.flatMap { try inspector.identity(of: $0.identity.pid) }
+        } catch {
+            // Kimlik okunamadı: süreç bizim tünelimiz olabilir. Kayıt silinmez, sinyal yollanmaz, sahiplenilmez.
+            return
+        }
+        guard let record, let current,
               record.identity.matches(current), current.path == ProcessPaths.resolved(paths.openfortivpn) else {
             // Eşleşmiyor (süreç yok, pid yeniden kullanılmış ya da dosya bozuk): dosya silinir, sinyal yollanmaz.
             unlink(paths.pidFile.path)
@@ -161,8 +169,14 @@ public actor TunnelController {
         case .connecting, .on, .disconnecting: throw VPNServiceError.alreadyActive
         case .off, .dropped, .failed: break
         }
-        // Dışarıdan açık openfortivpn varsa başlatılmaz.
-        if !externalPIDs().isEmpty {
+        // Dışarıdan açık openfortivpn varsa ya da süreç listesi alınamadıysa (bilinmiyor) başlatılmaz.
+        let external: [Int32]
+        do {
+            external = try externalPIDs()
+        } catch {
+            throw VPNServiceError.processListUnavailable
+        }
+        if !external.isEmpty {
             feed(.externalAppeared)
             throw VPNServiceError.externalActive
         }
@@ -187,8 +201,9 @@ public actor TunnelController {
         case .connecting, .on:
             feed(.disconnectRequested)
             startCloseTimer()
-            if !signalTracked(SIGTERM) {
+            if signalTracked(SIGTERM) == .notOurs {
                 // Süreç artık bizim değil ya da yok: sinyal yollanmadı, durum kapalıya döner.
+                // Kimlik okunamadıysa da sinyal yollanmaz ama kapandı denmez: süre dolunca "kapanmıyor" görünür.
                 drainLog()
                 finishProcess(code: nil)
             }
@@ -202,7 +217,7 @@ public actor TunnelController {
     /// Yalnız "kapanmadı" bilgisi geldikten sonra: SIGKILL (rota temizliği atlanır).
     public func forceClose() throws {
         guard machine.status.state == .disconnecting, machine.status.closeStuck else { throw VPNServiceError.notStuck }
-        if !signalTracked(SIGKILL) {
+        if signalTracked(SIGKILL) == .notOurs {
             drainLog()
             finishProcess(code: nil)
         }
@@ -255,7 +270,7 @@ public actor TunnelController {
         // Şifre yalnız stdin borusundan gider; yazılır yazılmaz uç kapanır ve tampon sıfırlanır.
         ProcessSpawner.writePasswordAndClose(secret, to: pipeFDs[1])
 
-        let identity = inspector.identity(of: pid)
+        let identity = (try? inspector.identity(of: pid))
             ?? ProcessIdentity(pid: pid, startSeconds: -1, startMicroseconds: -1, path: ProcessPaths.resolved(paths.openfortivpn))
         tracked = TrackedProcess(identity: identity, profileID: profile.id, ownChild: true, confURL: confURL)
         writePidRecord(PidRecord(identity: identity, profileID: profile.id))
@@ -311,13 +326,42 @@ public actor TunnelController {
         tracked = current
     }
 
-    /// pid + başlangıç zamanı + ikili yolu eşleşirse sinyal yollar. Eşleşmezse hiçbir şey yollamaz.
-    private func signalTracked(_ signal: Int32) -> Bool {
-        guard let current = tracked,
-              let live = inspector.identity(of: current.identity.pid),
-              current.identity.matches(live),
-              live.path == ProcessPaths.resolved(paths.openfortivpn) else { return false }
-        return kill(current.identity.pid, signal) == 0
+    private enum Liveness {
+        case alive(ProcessIdentity)
+        /// Süreç yok ya da pid başka bir sürece geçmiş.
+        case gone
+        /// Kimlik okunamadı: ne "kapandı" denir ne de sinyal yollanır.
+        case unknown
+    }
+
+    private enum SignalResult {
+        case sent
+        case notOurs
+        case unknown
+    }
+
+    private func liveness(of identity: ProcessIdentity) -> Liveness {
+        do {
+            guard let live = try inspector.identity(of: identity.pid), identity.matches(live) else { return .gone }
+            return .alive(live)
+        } catch {
+            return .unknown
+        }
+    }
+
+    /// pid + başlangıç zamanı + ikili yolu eşleşirse sinyal yollar. Eşleşmezse ya da kimlik okunamazsa hiçbir şey yollamaz.
+    private func signalTracked(_ signal: Int32) -> SignalResult {
+        guard let current = tracked else { return .notOurs }
+        switch liveness(of: current.identity) {
+        case .gone:
+            return .notOurs
+        case .unknown:
+            return .unknown
+        case .alive(let live):
+            guard live.path == ProcessPaths.resolved(paths.openfortivpn) else { return .notOurs }
+            if kill(current.identity.pid, signal) == 0 { return .sent }
+            return errno == ESRCH ? .notOurs : .unknown
+        }
     }
 
     private func startCloseTimer() {
@@ -342,7 +386,8 @@ public actor TunnelController {
     private func tick() {
         if let current = tracked {
             if !current.ownChild {
-                if let live = inspector.identity(of: current.identity.pid), current.identity.matches(live) { return }
+                // Kimlik okunamadıysa kapandı denmez, kayıt silinmez: sonraki turda yeniden bakılır.
+                guard case .gone = liveness(of: current.identity) else { return }
                 drainLog()
                 finishProcess(code: nil)
             }
@@ -351,18 +396,16 @@ public actor TunnelController {
         }
     }
 
-    private func externalPIDs() -> [Int32] {
+    private func externalPIDs() throws -> [Int32] {
         let mine = tracked?.identity.pid
-        return scanner.externalPIDs().filter { $0 != mine }
+        return try scanner.externalPIDs().filter { $0 != mine }
     }
 
     private func refreshExternal() {
         guard tracked == nil else { return }
-        if externalPIDs().isEmpty {
-            feed(.externalGone)
-        } else {
-            feed(.externalAppeared)
-        }
+        // Liste alınamadı: durum olduğu gibi kalır; dışarıdaki VPN "kapandı" sayılmaz.
+        guard let external = try? externalPIDs() else { return }
+        feed(external.isEmpty ? .externalGone : .externalAppeared)
     }
 
     // MARK: Günlük

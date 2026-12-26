@@ -52,6 +52,8 @@ public struct WireError: Codable, Equatable, Sendable {
         case .vaultUnavailable: self.init(code: "vaultUnavailable", message: error.message)
         case .helperUnavailable: self.init(code: "helperUnavailable", message: error.message)
         case .notStuck: self.init(code: "notStuck", message: error.message)
+        case .processListUnavailable: self.init(code: "processListUnavailable", message: error.message)
+        case .setupIncomplete: self.init(code: "setupIncomplete", message: error.message)
         }
     }
 
@@ -71,6 +73,8 @@ public struct WireError: Codable, Equatable, Sendable {
         case "authorizationRequired": return .authorizationRequired
         case "vaultUnavailable": return .vaultUnavailable
         case "notStuck": return .notStuck
+        case "processListUnavailable": return .processListUnavailable
+        case "setupIncomplete": return .setupIncomplete
         default: return .helperUnavailable
         }
     }

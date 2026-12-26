@@ -17,6 +17,8 @@ public enum RegistrationError: Error, Equatable, Sendable {
     /// Kayıt başka bir kullanıcıya ait: sahibi dışında kimse üzerine yazamaz.
     case ownerMismatch
     case authorizationFailed
+    /// Hassas hakkın sistemdeki tanımı yok ya da beklenenden farklı: onay sorulmadı.
+    case setupIncomplete
     case storage
 
     var wire: WireError {
@@ -26,6 +28,7 @@ public enum RegistrationError: Error, Equatable, Sendable {
         case .buildTooLow: return WireError(code: "buildTooLow", message: "Derleme numarası kayıtlı sürümden düşük.")
         case .ownerMismatch: return WireError(code: "ownerMismatch", message: "İstemci kaydı başka bir kullanıcıya ait.")
         case .authorizationFailed: return WireError(code: "authorizationRequired", message: VPNServiceError.authorizationRequired.message)
+        case .setupIncomplete: return WireError(.setupIncomplete)
         case .storage: return WireError(code: "storage", message: "Kayıt yazılamadı.")
         }
     }
@@ -94,9 +97,15 @@ public actor VersionRegistrar {
 
         _ = try checkRecord(info: info, callerUID: callerUID)
         let prompt = "GateGlance’in \(info.build) numaralı derlemesi VPN yardımcısını kullanmak istiyor. Yalnız uygulamayı az önce güncellediyseniz onaylayın."
-        guard await gate.verify(authorization, right: HelperServiceNames.sensitiveRight, prompt: prompt) else {
+        let approved: Bool
+        do {
+            approved = try await gate.verify(authorization, right: HelperServiceNames.sensitiveRight, prompt: prompt)
+        } catch VPNServiceError.setupIncomplete {
+            throw RegistrationError.setupIncomplete
+        } catch {
             throw RegistrationError.authorizationFailed
         }
+        guard approved else { throw RegistrationError.authorizationFailed }
         // Onay beklenirken kayıt değişmiş olabilir: yeniden denetlenir.
         let recordUID = try checkRecord(info: info, callerUID: callerUID)
         guard let requirement = SigningRequirement.requirement(identifier: info.identifier, teamID: teamID, cdhash: info.cdhash) else {

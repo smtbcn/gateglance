@@ -135,8 +135,8 @@ final class AuthorizationPromptSafetyTests: XCTestCase {
 
 /// `proc_listallpids` sarmalayıcısı: süreç SAYISI döner, bayt değil.
 final class PIDListTests: XCTestCase {
-    func testRealListContainsOwnAndLaunchdPIDs() {
-        let pids = SystemExternalScanner.allPIDs()
+    func testRealListContainsOwnAndLaunchdPIDs() throws {
+        let pids = try SystemExternalScanner.allPIDs()
         XCTAssertTrue(pids.contains(getpid()), "testin kendi pid'i listede olmalı")
         XCTAssertTrue(pids.contains(1), "pid 1 listede olmalı")
         XCTAssertGreaterThan(pids.count, 20)
@@ -152,22 +152,32 @@ final class PIDListTests: XCTestCase {
         }
     }
 
-    func testCountIsNotDividedByFour() {
+    func testCountIsNotDividedByFour() throws {
         let all = (1...500).map { Int32($0) }
-        XCTAssertEqual(SystemExternalScanner.collectPIDs(initialCapacity: 1000, call: fakeList(all)), all)
+        XCTAssertEqual(try SystemExternalScanner.collectPIDs(initialCapacity: 1000, call: fakeList(all)), all)
     }
 
-    func testBufferGrowsWhenListGrows() {
+    func testBufferGrowsWhenListGrows() throws {
         let all = (1...5000).map { Int32($0) }
-        XCTAssertEqual(SystemExternalScanner.collectPIDs(initialCapacity: 64, call: fakeList(all)), all)
+        XCTAssertEqual(try SystemExternalScanner.collectPIDs(initialCapacity: 64, call: fakeList(all)), all)
     }
 
+    /// Hep kapasiteden büyük sayı döndüren bozuk çağrı: taşma yok; liste eksik olabileceği için hata, boş liste değil.
     func testResultIsBoundedByCapacityEvenIfCallLies() {
-        // Hep kapasiteden büyük sayı döndüren bozuk çağrı: taşma yok, sonuç boş.
-        let result = SystemExternalScanner.collectPIDs(initialCapacity: 64) { _, _ in 10_000_000 }
-        XCTAssertEqual(result, [])
-        XCTAssertEqual(SystemExternalScanner.collectPIDs(initialCapacity: 64) { _, _ in -1 }, [])
-        XCTAssertEqual(SystemExternalScanner.collectPIDs(initialCapacity: 64) { _, _ in 0 }, [])
+        var calls = 0
+        XCTAssertThrowsError(try SystemExternalScanner.collectPIDs(initialCapacity: 64) { _, _ in calls += 1; return 10_000_000 }) {
+            XCTAssertEqual($0 as? ProcessInspectionError, .listUnavailable)
+        }
+        XCTAssertEqual(calls, 10, "deneme sayısı sınırlı")
+    }
+
+    /// Liste alınamadı (-1) ya da hiç süreç yok (0; en az launchd ve bu süreç vardır): "dışarıda VPN yok" sayılmaz.
+    func testFailedListIsNotAnEmptyList() {
+        for result: Int32 in [-1, 0] {
+            XCTAssertThrowsError(try SystemExternalScanner.collectPIDs(initialCapacity: 64) { _, _ in result }, "dönüş \(result)") {
+                XCTAssertEqual($0 as? ProcessInspectionError, .listUnavailable)
+            }
+        }
     }
 }
 
@@ -199,7 +209,7 @@ final class RealScannerTests: XCTestCase {
         let foreignPID = process.processIdentifier
 
         let scanner = SystemExternalScanner()
-        let found = await eventually { scanner.externalPIDs().contains(foreignPID) }
+        let found = await eventually { (try? scanner.externalPIDs())?.contains(foreignPID) ?? false }
         XCTAssertTrue(found, "gerçek tarayıcı adı openfortivpn olan süreci bulmalı")
 
         let id = UUID()
@@ -224,7 +234,7 @@ final class RealScannerTests: XCTestCase {
         XCTAssertTrue(TestProcesses.isAlive(foreignPID))
 
         TestProcesses.stop(process)
-        let gone = await eventually { !scanner.externalPIDs().contains(foreignPID) }
+        let gone = await eventually { (try? scanner.externalPIDs()).map { !$0.contains(foreignPID) } ?? false }
         XCTAssertTrue(gone)
     }
 }

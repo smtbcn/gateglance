@@ -9,8 +9,8 @@ private final class SwitchableInspector: ProcessInspector, @unchecked Sendable {
     private var skewed = false
     func skew() { lock.lock(); skewed = true; lock.unlock() }
 
-    func identity(of pid: Int32) -> ProcessIdentity? {
-        guard var real = SystemProcessInspector().identity(of: pid) else { return nil }
+    func identity(of pid: Int32) throws -> ProcessIdentity? {
+        guard var real = try SystemProcessInspector().identity(of: pid) else { return nil }
         lock.lock()
         if skewed { real.startSeconds += 1000 }
         lock.unlock()
@@ -390,6 +390,163 @@ final class TunnelControllerTests: XCTestCase {
         scanner.set([])
         let gone = await waitForStatus(controller) { $0 == .off }
         XCTAssertTrue(gone)
+    }
+
+    // MARK: Süreç bilgisi okunamadığında (bilinmiyorsa reddet)
+
+    /// Süreç listesi alınamazsa bağlanma reddedilir: hiçbir süreç başlatılmaz, dosya yazılmaz, durum değişmez.
+    func testConnectWithFailingProcessListStartsNothing() async throws {
+        await controller.shutdown()
+        let failing = SystemExternalScanner(listPIDs: {
+            try SystemExternalScanner.collectPIDs(initialCapacity: 64) { _, _ in -1 }
+        })
+        controller = TunnelController(paths: root.paths, source: source, scanner: failing, timings: .fast)
+        do {
+            try await controller.connect(id: id)
+            await trackPID()
+            XCTFail("süreç listesi alınamazken bağlanılmamalı")
+        } catch {
+            XCTAssertEqual(error as? VPNServiceError, .processListUnavailable)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.observedURL.path), "hiçbir süreç başlatılmamalı")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.paths.pidFile.path))
+        XCTAssertEqual((try? FileManager.default.contentsOfDirectory(atPath: root.paths.runDir.path))?.count ?? 0, 0, "ayar dosyası yazılmamalı")
+        XCTAssertEqual(root.livePIDs(), [])
+        let status = await controller.status()
+        XCTAssertEqual(status, .off)
+        let tracked = await controller.trackedProcessID()
+        XCTAssertNil(tracked)
+    }
+
+    /// Durum yoklamasında liste alınamazsa dışarıdan açık VPN "kapandı" sayılmaz; liste gelince durum düzelir.
+    func testStatusPollKeepsExternalWhileListFails() async throws {
+        scanner.set([4_000_004])
+        await controller.refresh()
+        let external = await controller.status()
+        XCTAssertEqual(external.state, .external)
+
+        scanner.fail()
+        await controller.refresh()
+        let unknown = await controller.status()
+        XCTAssertEqual(unknown.state, .external, "liste alınamadı: kapalı denmemeli")
+        do {
+            try await controller.connect(id: id)
+            XCTFail("dışarıdan açık VPN varken başlatılmamalı")
+        } catch {
+            XCTAssertEqual(error as? VPNServiceError, .externalActive)
+        }
+
+        scanner.fail(false)
+        scanner.set([])
+        await controller.refresh()
+        let off = await controller.status()
+        XCTAssertEqual(off, .off)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.observedURL.path))
+    }
+
+    /// Kapalıyken liste alınamazsa bağlanma reddedilir ve durum uydurulmaz.
+    func testFailingStubScannerRefusesConnectFromOff() async throws {
+        scanner.fail()
+        do {
+            try await controller.connect(id: id)
+            await trackPID()
+            XCTFail("süreç listesi alınamazken bağlanılmamalı")
+        } catch {
+            XCTAssertEqual(error as? VPNServiceError, .processListUnavailable)
+        }
+        let status = await controller.status()
+        XCTAssertEqual(status, .off)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.observedURL.path))
+    }
+
+    /// Yeniden açılışta tünelin kimliği okunamazsa pid kaydı silinmez ve sinyal yollanmaz; okunabilince sahiplenilir.
+    func testAdoptionKeepsRecordWhileIdentityIsUnreadable() async throws {
+        try await connectAndWaitOn()
+        let pid = Int32(try XCTUnwrap(root.observed()?["pid"] as? Int))
+        await controller.shutdown()
+
+        let blind = makeController(inspector: FlakyInspector(unreadable: true))
+        extraControllers.append(blind)
+        await blind.start()
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.paths.pidFile.path), "kimlik okunamadı: kayıt silinmemeli")
+        let blindTracked = await blind.trackedProcessID()
+        XCTAssertNil(blindTracked, "doğrulanamayan süreç sahiplenilmez")
+        XCTAssertTrue(TestProcesses.isAlive(pid), "doğrulanamayan sürece sinyal yollanmaz")
+        await blind.shutdown()
+
+        let sighted = makeController()
+        extraControllers.append(sighted)
+        await sighted.start()
+        let adopted = await sighted.trackedProcessID()
+        XCTAssertEqual(adopted, pid)
+        let on = await sighted.status()
+        XCTAssertTrue(on.state.isOn, "kayıt korunduğu için sonraki açılışta sahiplenilir: \(on)")
+        await sighted.disconnect()
+        let off = await eventually { await sighted.status() == .off }
+        XCTAssertTrue(off)
+        XCTAssertTrue(TestProcesses.isGone(pid))
+    }
+
+    /// Sahiplenilmiş tünelin kimliği yoklamada okunamazsa "kapandı" denmez ve kayıt silinmez.
+    func testAdoptedTunnelIsNotDeclaredClosedWhileIdentityIsUnreadable() async throws {
+        try await connectAndWaitOn()
+        let pid = Int32(try XCTUnwrap(root.observed()?["pid"] as? Int))
+        await controller.shutdown()
+
+        let inspector = FlakyInspector()
+        let second = makeController(inspector: inspector)
+        extraControllers.append(second)
+        await second.start()
+        let adopted = await second.trackedProcessID()
+        XCTAssertEqual(adopted, pid)
+
+        inspector.unreadable = true
+        await second.refresh()
+        try await Task.sleep(for: .milliseconds(300))  // yoklama aralığı 50 ms: birkaç tur
+        let during = await second.status()
+        XCTAssertTrue(during.state.isOn, "kimlik okunamadı: kapandı denmemeli, \(during)")
+        let stillTracked = await second.trackedProcessID()
+        XCTAssertEqual(stillTracked, pid)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.paths.pidFile.path))
+        XCTAssertTrue(TestProcesses.isAlive(pid))
+
+        inspector.unreadable = false
+        await second.disconnect()
+        let off = await eventually { await second.status() == .off }
+        XCTAssertTrue(off)
+        XCTAssertTrue(TestProcesses.isGone(pid))
+    }
+
+    /// Kapatırken kimlik okunamazsa sinyal yollanmaz ve "kapandı" denmez: kapanıyor kalır, süre dolunca "kapanmıyor" olur.
+    func testDisconnectSendsNothingWhileIdentityIsUnreadable() async throws {
+        let inspector = FlakyInspector()
+        await controller.shutdown()
+        controller = makeController(inspector: inspector)
+        try await connectAndWaitOn()
+        let pid = Int32(try XCTUnwrap(root.observed()?["pid"] as? Int))
+
+        inspector.unreadable = true
+        await controller.disconnect()
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(TestProcesses.isAlive(pid), "doğrulanamayan sürece SIGTERM yollanmamalı")
+        let closing = await controller.status()
+        XCTAssertEqual(closing.state, .disconnecting, "kapandığı bilinmiyor: kapalı denmemeli")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.paths.pidFile.path), "kayıt silinmemeli")
+
+        let stuck = await waitForStatus(controller) { $0.closeStuck }
+        XCTAssertTrue(stuck)
+        try await controller.forceClose()
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(TestProcesses.isAlive(pid), "doğrulanamayan sürece SIGKILL de yollanmamalı")
+        let stillStuck = await controller.status()
+        XCTAssertEqual(stillStuck.state, .disconnecting)
+
+        inspector.unreadable = false
+        try await controller.forceClose()
+        await waitOff()
+        XCTAssertTrue(TestProcesses.isGone(pid))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.paths.pidFile.path))
     }
 
     // MARK: Yardımcı yeniden başlatma

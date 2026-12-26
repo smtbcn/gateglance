@@ -58,7 +58,7 @@ public actor HelperService: VPNService {
     }
 
     /// Sunucu alanları şifre korunarak değişirse ya da kayıtlı parmak izi değişirse sistem onayı gerekir
-    /// (`ProfileChangePolicy`; onay yardımcıda doğrulanır).
+    /// (`ProfileChangePolicy`; onay yardımcıda doğrulanır). Hak tanımı eksikse `setupIncomplete` olduğu gibi iletilir.
     public func save(_ profile: VPNProfile, newPassword: Secret?, authorization: Data?) async throws {
         var errors = ProfileValidator.validate(profile).errors
         if let newPassword, let issue = ProfileValidator.validatePassword(newPassword) { errors[.password] = issue.message }
@@ -81,7 +81,7 @@ public actor HelperService: VPNService {
             // Kayıtlı ad gösterilir: yeni adı istemci belirler, yanıltıcı olabilir.
             let shownName = existing?.profile.name ?? clean.name
             let prompt = "GateGlance, “\(shownName)” VPN profilinin sunucu ya da sertifika bilgisini değiştirmek istiyor. Yeni sunucu: \(clean.host):\(clean.port)."
-            guard await gate.verify(authorization, right: HelperServiceNames.sensitiveRight, prompt: prompt) else {
+            guard try await gate.verify(authorization, right: HelperServiceNames.sensitiveRight, prompt: prompt) else {
                 throw VPNServiceError.authorizationRequired
             }
             authorized = true

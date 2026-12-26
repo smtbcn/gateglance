@@ -24,7 +24,15 @@ func waitForStatus(_ controller: TunnelController, timeout: TimeInterval = 15, _
 // MARK: Süreç yardımcıları (yalnız testin kendi geçici klasöründeki süreçler)
 
 enum TestProcesses {
-    static func allPIDs() -> [Int32] { SystemExternalScanner.allPIDs() }
+    /// Liste alınamazsa test düşer: boş liste "kalan süreç yok" diye okunmamalı.
+    static func allPIDs() -> [Int32] {
+        do {
+            return try SystemExternalScanner.allPIDs()
+        } catch {
+            XCTFail("süreç listesi alınamadı, kalan süreçler denetlenemiyor")
+            return []
+        }
+    }
 
     /// Yolu verilen önekle başlayan canlı süreçler.
     static func pids(withPathPrefix prefix: String) -> [Int32] {
@@ -346,6 +354,7 @@ final class StubSource: ProfileSource, @unchecked Sendable {
 final class StubScanner: ExternalScanner, @unchecked Sendable {
     private let lock = NSLock()
     private var pids: [Int32] = []
+    private var failing = false
 
     func set(_ values: [Int32]) {
         lock.lock()
@@ -353,10 +362,38 @@ final class StubScanner: ExternalScanner, @unchecked Sendable {
         lock.unlock()
     }
 
-    func externalPIDs() -> [Int32] {
+    /// Açıkken süreç listesi alınamıyormuş gibi davranır.
+    func fail(_ on: Bool = true) {
+        lock.lock()
+        failing = on
+        lock.unlock()
+    }
+
+    func externalPIDs() throws -> [Int32] {
         lock.lock()
         defer { lock.unlock() }
+        if failing { throw ProcessInspectionError.listUnavailable }
         return pids
+    }
+}
+
+/// Gerçek denetçi; `unreadable` açıkken her okuma "okunamadı" hatası verir (izin ya da başka hata taklidi).
+final class FlakyInspector: ProcessInspector, @unchecked Sendable {
+    private let lock = NSLock()
+    private var failing: Bool
+
+    init(unreadable: Bool = false) {
+        failing = unreadable
+    }
+
+    var unreadable: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return failing }
+        set { lock.lock(); failing = newValue; lock.unlock() }
+    }
+
+    func identity(of pid: Int32) throws -> ProcessIdentity? {
+        if unreadable { throw ProcessInspectionError.unreadable }
+        return try SystemProcessInspector().identity(of: pid)
     }
 }
 
@@ -364,8 +401,8 @@ final class StubScanner: ExternalScanner, @unchecked Sendable {
 struct SkewedInspector: ProcessInspector {
     var offsetSeconds: Int64 = 1000
 
-    func identity(of pid: Int32) -> ProcessIdentity? {
-        guard var real = SystemProcessInspector().identity(of: pid) else { return nil }
+    func identity(of pid: Int32) throws -> ProcessIdentity? {
+        guard var real = try SystemProcessInspector().identity(of: pid) else { return nil }
         real.startSeconds += offsetSeconds
         return real
     }
@@ -383,6 +420,7 @@ final class RecordingGate: AuthorizationGate, @unchecked Sendable {
 
     private let lock = NSLock()
     private var allowed: Bool
+    private var setupMissing = false
     private var held = 0
     private var generation = 0
     private var waiting: [CheckedContinuation<Void, Never>] = []
@@ -393,6 +431,9 @@ final class RecordingGate: AuthorizationGate, @unchecked Sendable {
     }
 
     func set(_ value: Bool) { locked { allowed = value } }
+
+    /// Açıkken hak tanımı eksikmiş gibi davranır: soru sorulmadan (kaydedilmeden) `setupIncomplete` atar.
+    func setSetupMissing(_ value: Bool) { locked { setupMissing = value } }
 
     /// Sonraki `count` soru `release()` çağrılana kadar askıda kalır.
     func hold(_ count: Int = 1) { locked { held += count } }
@@ -413,7 +454,8 @@ final class RecordingGate: AuthorizationGate, @unchecked Sendable {
     /// Şu anda yanıt bekleyen soru sayısı.
     var pending: Int { locked { waiting.count } }
 
-    func verify(_ externalForm: Data?, right: String, prompt: String) async -> Bool {
+    func verify(_ externalForm: Data?, right: String, prompt: String) async throws -> Bool {
+        if locked({ setupMissing }) { throw VPNServiceError.setupIncomplete }
         let holdGeneration: Int? = locked {
             asked.append(Question(formSize: externalForm?.count, right: right, prompt: prompt))
             guard held > 0 else { return nil }

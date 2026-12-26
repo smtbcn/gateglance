@@ -426,6 +426,46 @@ final class XPCTests: XCTestCase {
         XCTAssertEqual(status, .off)
     }
 
+    /// Süreç listesi alınamazsa uygulamaya kısa Türkçe ileti gider ve hiçbir süreç başlatılmaz.
+    func testProcessListFailureReachesTheAppAsMessage() async throws {
+        let listener = listen()
+        let client = client(listener)
+        let profile = sampleProfile()
+        try await client.save(profile, newPassword: Secret(password))
+        scanner.fail()
+        do {
+            try await client.connect(id: profile.id)
+            XCTFail("süreç listesi alınamazken bağlanılmamalı")
+        } catch {
+            XCTAssertEqual(error as? VPNServiceError, .processListUnavailable)
+            XCTAssertFalse((error as? VPNServiceError)?.message.isEmpty ?? true)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.observedURL.path))
+        let status = await tunnel.status()
+        XCTAssertEqual(status, .off)
+    }
+
+    /// Hak tanımı eksikse onay gerektiren kayıt reddedilir, kasa değişmez, uygulamaya kurulum iletisi gider.
+    func testMissingRightDefinitionReachesTheAppAsSetupMessage() async throws {
+        let listener = listen()
+        let plain = client(listener)
+        let profile = sampleProfile(certs: [String(repeating: "0f", count: 32)])
+        try await plain.save(profile, newPassword: Secret(password))
+
+        gate.setSetupMissing(true)
+        var edited = profile
+        edited.trustedCerts = [String(repeating: "ab", count: 32)]
+        let approved = client(listener, authorization: Data(count: 32))
+        do {
+            try await approved.save(edited, newPassword: nil)
+            XCTFail("kurulum eksikken onay gerektiren kayıt yazılmamalı")
+        } catch {
+            XCTAssertEqual(error as? VPNServiceError, .setupIncomplete)
+        }
+        let stored = try await plain.profiles()
+        XCTAssertEqual(stored.first?.profile.trustedCerts, profile.trustedCerts)
+    }
+
     func testForceCloseWithoutStuckProcessIsRefused() async throws {
         let listener = listen()
         let client = client(listener)
