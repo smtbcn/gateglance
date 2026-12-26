@@ -40,16 +40,21 @@ Güncellemek için VPN'i GateGlance'ten kapatın, uygulamadan çıkın ve son ü
 - Simgeye sol ya da sağ tık (Ctrl+tık, klavye ve VoiceOver dahil) paneli açar ya da kapatır. Panel tek geniş
   penceredir (760x520 pt; küçük ekranda ekrana sığacak kadar küçülür), simgenin altında açılır. Yalnız Esc ve
   simgeye tıklamayla kapanır; dışarı tıklamak, başka uygulamaya geçmek, dosya seçici ve yönetici onayı kapatmaz.
-  Açıkken uygulama Dock'ta ve Cmd+Tab'da görünür, kapanınca yalnız menü çubuğundadır. Yeniden açılınca son ekranda
-  devam eder.
+  Açıkken uygulama Dock'ta ve Cmd+Tab'da görünür, kapanınca yalnız menü çubuğundadır. Yeniden açılınca Ana sayfaya
+  döner; yarım kalmış bir form ya da açık bir soru varsa onda devam eder.
 - Panelin solu (280 pt) liste, sağı seçilen öğenin ayrıntısı ya da formudur:
+  - **Ana sayfa:** listenin en üstündeki satır, panel her açıldığında ilk görünen ekran. VPN bloğu (durum, bağlıyken
+    anlık indirme/yükleme hızı, son bir dakikanın grafiği, oturum toplamları), sunucu bloğu (her sunucunun durumu,
+    şifresiz sunucuda açık oturum sayısı ve programlar) ve "Son hareketler" (en yeni dört kayıt, "Temizle" düğmesi)
+    burada. Hız ve grafik yalnız panel açıkken ve tünel açıkken ölçülür.
   - **VPN ve Sunucular:** iki başlık, her birinin yanında + düğmesi. Satırda durum noktası, ad, tek satır durum
-    ve anahtar bulunur; anahtar satırdan bağımsız, tek tıkla hemen çalışır. Satıra tıklamak sağda ayrıntıyı açar.
+    ve anahtar bulunur; anahtar satırdan bağımsız, tek tıkla hemen çalışır ve yalnız soldadır.
+    Satıra tıklamak sağda ayrıntıyı açar.
     Şifreli sunucuda başka bir şey yoksa "Terminalde girerken şifre sorar" yazar. Liste kayar, alt satır sabittir:
     solda sürüm (ve varsa "Deneme kipi" rozeti), sağda Ayarlar (⌘,) ve Çık (⌘Q).
   - **VPN ayrıntısı:** üstte durum kartı: zemini durumun rengini alan kartta kalkan simgesi, durum başlığı ("Bağlı",
-    "Bağlanıyor…", "Bağlı değil", "Koptu", "Şifre kabul edilmedi" gibi), profil adı ve "Düzenle", sağda anahtar.
-    Seçilen profil kartın gösterdiği profil değilse altında profilin kendi bloğu çıkar. En altta "Sil…".
+    "Bağlanıyor…", "Bağlı değil", "Koptu", "Şifre kabul edilmedi" gibi) ve profil adı. Kartın altında adres, port ve
+    kullanıcı adı satırları, sonra "Düzenle" ve "Sil…". Açma anahtarı kartta yoktur, yalnız soldaki listededir.
   - **Süre, İndirilen, Yüklenen:** bağlıyken kartta üç sütun. Süre saniye saniye ilerler. Sayaçlar yalnız GateGlance'in kendi tünelinin ppp arayüzünden okunur (`sysctl` `IFMIB_IFDATA`,
     64 bit, kök gerekmez; `getifaddrs` root olmayan süreçte 4 GB'ta başa sarar ve 1 KB'a yuvarlar) ve yalnız
     panel açıkken 2 saniyede bir yenilenir; panel kapalıyken ölçüm yapılmaz. Tek bir
@@ -57,7 +62,8 @@ Güncellemek için VPN'i GateGlance'ten kapatın, uygulamadan çıkın ve son ü
     sahte değer gösterilir.
   - **Sorun aynı kartta:** başlık durumu söyler, altında tek cümle, bir ana düğme ve "Gizle". Yardımcıya
     ulaşılamazsa ana düğme "Yeniden dene"dir: bağlantıyı yeniden kurar, durumu ve profil listesini yeniler,
-    VPN bağlamaz. Sertifika karşılaştırması, zorla kapatma onayı ve profil geçiş onayı da kartın içinde açılır.
+    VPN bağlamaz. Sertifika karşılaştırması, zorla kapatma onayı ve profil geçiş onayı da kartın içinde açılır. Form ya da
+    sunucu ayrıntısı açıkken bekleyen bir geçiş sorusu ya da bildirim varsa sağ sütunun üstünde ince bir şerit çıkar.
   - **Sunucu ayrıntısı:** ad, kip rozeti, durum, kopyalanabilir `ssh ad` komutu, "Bağlantıyı dene" ve sonucu, kip
     seçici, erişim anahtarı, "Düzenle" ve "Sil…". Adres ve kullanıcı adı gösterilmez.
 - Formlar (profil, sunucu, içe aktarma), sonuç adımı ve Ayarlar sağ sütunda açılır; üstte "‹ Geri" ve başlık,
@@ -98,6 +104,26 @@ Kurulum gerektirenler:
 - Terminalde kısa adların çalışması için Ayarlar'dan "Terminal bağlantısı" kurulur. `~/.ssh/config` başına birkaç
   satır eklenir, önce yedek alınır; kaldırınca yalnız bu satırlar silinir.
 
+### Ana sayfadaki oturum ve program bilgisi
+
+Bu bilgiler yereldir ve yalnızca bilgi içindir; hiçbir erişim, engel ya da izin kararı bunlara bağlı değildir.
+
+- **Açık oturum sayısı** yalnız Şifresiz sunucularda gösterilir. GateGlance kendi açtığı ana `ssh` sürecinin kontrol
+  soketine bağlı kaç soket olduğunu sayar (çekirdeğin süreç tablosundan; komut satırı, ortam, `ps` ya da `lsof`
+  okunmaz). Sayı okunamazsa uydurulmaz, "Bağlı" yazılır. Şifreli sunucuda terminal şifreyi kendisi sorduğu için yerelden
+  kanıtlanamaz: sayı ve "girdi" kaydı yoktur.
+- **Program adı** `ssh` sürecinin üst süreçlerinin yollarından çıkarılır: önce bilinen bir yapay zeka aracı (Claude,
+  Codex, Gemini, Cursor), yoksa en dıştaki `.app` paketinin adı (ör. Terminal). Bulunamazsa "Bilinmeyen program". Ad
+  taklit edilebilir (herhangi bir program kendini başka bir yoldan başlatabilir); güvenlik kararı değil, okunabilir bir
+  etikettir. Tam yol ve komut satırı saklanmaz. Ad çözümü girişi geciktirmez; yanıt gittikten sonra yapılır.
+- **Son hareketler:** VPN bağlandı, kapandı, koptu; sunucuya girildi; erişimi kapalı, anahtarı değişmiş ya da
+  onaylanmamış sunucuya giriş engellendi (ulaşılamayan sunucu kayıt oluşturmaz).
+  Uygulama açılırken görülen ilk VPN durumu ve yardımcıya yeniden bağlanınca gelen ilk durum kayıt sayılmaz. Aynı
+  sunucu, tür ve program için 2 sn içindeki ikinci kayıt birleşir. Kayıtlar `~/.gateglance/hareketler.json` dosyasında
+  (0600) tutulur: yalnız konunun kimliği, tür, program adı ve tarih. Ad, adres, kullanıcı adı, komut ve yol yazılmaz.
+  En çok 50 kayıt vardır. "Temizle" dosyayı siler. Dosya bozuksa, izni genişse ya da sürümü tanınmıyorsa yok sayılır ve
+  liste boş başlar. Deneme ve test kiplerinde dosya yazılmaz.
+
 Sınırlar: uygulama kapalıyken kısa adlar çalışmaz (`ssh` eskisi gibi davranır). Bir sunucuda en çok 10 eşzamanlı oturum
 açılır. Kendi SSH kütüphanesini kullanan programlar ve kendi `ControlPath` değerini veren araçlar (ör. Ansible)
 bu düzenden yararlanamaz. Otomatik testlerde şifre yolu
@@ -113,7 +139,7 @@ ya da sonrası gerekir; uygulama `/usr/bin/ssh -V` ile denetler, eskiyse `~/.ssh
 
 ```sh
 swift build        # derleme
-swift test         # birim testleri
+swift test         # birim testleri; SSH testleri yerel bir sshd (127.0.0.1, geçici klasör) ile de çalışır
 ./build.sh         # dist/GateGlance.app
 open dist/GateGlance.app
 ```
@@ -133,8 +159,11 @@ Deneme için ortam değişkenleri:
 | `GATEGLANCE_FAKE_SCENARIO` | Sahte hizmetin senaryosu: `success`, `wrongPassword`, `certificateChanged`, `dropsAfter`, `slowDisconnect`, `stuckDisconnect`, `external`. İki örnek profil yükler, bildirim izni istenmez. |
 
 ```sh
+./Tests/scripts/kurulum-testi.sh        # kurulum betiklerinin geçici klasörde denemesi
 ./Tests/scripts/uygulama-uctan-uca.sh   # ./build.sh paketiyle SSH uçtan uca (geçici sshd, ~20 sn)
 dist/GateGlance.app/Contents/MacOS/GateGlance --snapshot <dizin>   # panelin bütün ekranları ve simgeler PNG (açık/koyu)
+GATEGLANCE_FAKE_SCENARIO=success GATEGLANCE_DEFAULTS_SUITE=deneme GATEGLANCE_ALLOW_MULTIPLE=1 \
+  GATEGLANCE_SELF_CHECK=panel-click dist/GateGlance.app/Contents/MacOS/GateGlance   # panele süreç içinden gerçek fare olayı
 ```
 
 ## Yapı
@@ -142,7 +171,8 @@ dist/GateGlance.app/Contents/MacOS/GateGlance --snapshot <dizin>   # panelin bü
 - `GateGlanceCore`: AppKit içermeyen mantık (profil, girdi denetimi, durum makinesi, günlük çözümleyici, sahte hizmet, XPC istemcisi).
 - `GateGlanceHelperCore`: yardımcının kütüphanesi (kasa, anahtar sağlayıcı, tünel denetleyicisi, istemci politikası, XPC sunucusu).
 - `gateglance-helper`: yardımcı ikilisi (yalnız `main`; root değilse hiçbir şey yazmadan çıkar).
-- `GateGlanceSSH`: SSH oturum katmanı (ana bağlantılar, `gg-ssh` soketi, `~/.ssh/config` bağlayıcısı).
+- `GateGlanceSSH`: SSH oturum katmanı (ana bağlantılar, `gg-ssh` soketi, `~/.ssh/config` bağlayıcısı, yerel oturum
+  ölçümü, program adı ve hareket kayıt dosyası).
 - `gg-ssh`: `ssh` ile uygulama arasındaki küçük aracı (`Match exec` ve askpass).
 - `GateGlance`: menü çubuğu uygulaması.
 - `docs/ANALIZ.md`: mimari, tehdit modeli ve aşamalar.

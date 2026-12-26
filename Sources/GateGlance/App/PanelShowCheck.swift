@@ -3,8 +3,9 @@ import GateGlanceCore
 
 /// `GATEGLANCE_SELF_CHECK=panel-show` (yalnız deneme kipinde): paneli açar, pencere numarasını yazar ve belirli süre açık
 /// bekler; ekran görüntüsünü dışarıdan `screencapture -l<numara>` alır. Hiçbir olay yollamaz.
-/// `GATEGLANCE_PANEL_SCREEN` açılışta gösterilecek ekranı seçer: `vpn-connected` (bağlı VPN), `vpn-2` (ikinci VPN), `server` (ilk sunucu),
-/// `server-prompt` (Şifreli sunucu), `server-manual` (yeni sunucu formu), `profile-form`,
+/// `GATEGLANCE_PANEL_SCREEN` açılışta gösterilecek ekranı seçer (verilmezse panelin her açılıştaki ana sayfası):
+/// `vpn-connected` (VPN bağlanır, ana sayfada kalınır), `vpn` (ilk VPN'in ayrıntısı), `vpn-2` (ikinci VPN), `server` (ilk sunucu),
+/// `server-switch` (sunucu ayrıntısında VPN geçiş şeridi), `server-prompt` (Şifreli sunucu), `server-manual` (yeni sunucu formu), `profile-form`,
 /// `server-form`, `server-new`, `import`, `settings`, `question-close` (formda yazı varken kapatma sorusu),
 /// `question-delete` (ilk sunucu için silme sorusu). `GATEGLANCE_SHOW_SECONDS` (varsayılan 30) açık kalma süresidir.
 /// `GATEGLANCE_SHOT_PATH` verilirse pencerenin içeriği süreç içinden de bu PNG dosyasına yazılır (izin gerektirmez).
@@ -50,6 +51,15 @@ final class PanelShowCheck {
                 _ = await waitUntil(6, { navigator.vpn.status.state.isOn })
                 await spin(0.5)
             }
+        case "server-switch":
+            if let first = navigator.vpn.entries.first, navigator.vpn.entries.count > 1, let server = navigator.ssh.entries.first {
+                navigator.vpn.setOn(true, for: first.id)
+                _ = await waitUntil(6, { navigator.vpn.status.state.isOn })
+                navigator.select(.server(server.id))
+                navigator.vpn.setOn(true, for: navigator.vpn.entries[1].id)
+            }
+        case "vpn":
+            if let first = navigator.vpn.entries.first { navigator.select(.vpn(first.id)) }
         case "server-prompt":
             if let server = navigator.ssh.entries.first(where: { $0.server.mode == .prompt }) { navigator.select(.server(server.id)) }
         case "server-manual":

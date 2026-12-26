@@ -55,10 +55,23 @@ public protocol SSHSessionService: Sendable {
     /// Sunucuya bağlanıp anahtarlarını okur; kaydetmez.
     func scanHostKeys(host: String, port: Int) async throws -> [SSHHostKey]
     func stateUpdates() async -> AsyncStream<[UUID: SSHSessionState]>
+    /// Sunucuların açık oturum sayısı ve programları (yalnız yerelde ölçülebilenler; ölçülemeyen sunucu listede olmaz).
+    /// Bilgi amaçlıdır, hiçbir erişim kararında kullanılmaz.
+    func usage() async -> [UUID: ServerUsage]
+    /// Sunucuya girildi ve giriş engellendi kayıtları. Ölçüm yoksa akış hiçbir şey üretmez.
+    func activityEvents() async -> AsyncStream<ActivityEvent>
 
     func connectorStatus() async -> SSHConnectorStatus
     func installConnector() async throws
     func removeConnector() async throws
+}
+
+extension SSHSessionService {
+    public func usage() async -> [UUID: ServerUsage] { [:] }
+
+    public func activityEvents() async -> AsyncStream<ActivityEvent> {
+        AsyncStream { $0.finish() }
+    }
 }
 
 /// `~/.ssh/config` içindeki GateGlance bloğunun durumu.

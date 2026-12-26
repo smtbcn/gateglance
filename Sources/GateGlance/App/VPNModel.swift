@@ -30,6 +30,10 @@ final class VPNModel: ObservableObject {
     @Published private(set) var lastUsedID: UUID?
     /// Tünelin ppp arayüz sayaçları. Yalnız panel açıkken ve tünel açıkken ölçülür; okunamazsa nil.
     @Published private(set) var traffic: TrafficReading?
+    /// Son bir dakikanın hız geçmişi (ana sayfadaki grafik). Ölçümle birlikte başlar ve durur.
+    @Published private(set) var trafficHistory = TrafficHistory()
+    /// Tünel açık ve panel açıkken sayaç art arda okunamadı: ana sayfa hız yerine "Trafik okunamadı" yazar.
+    @Published private(set) var trafficUnreadable = false
     /// Süre metni için saat; dakika değişince güncellenir (her saniye değil).
     @Published private(set) var now = Date()
 
@@ -41,6 +45,8 @@ final class VPNModel: ObservableObject {
     var openEditor: (UUID?) -> Void = { _ in }
     var onConnected: () -> Void = {}
     var onDropped: (String) -> Void = { _ in }
+    /// Gerçekten açık bir tünelin açılması, kapanması ya da kopması ("Son hareketler" için).
+    var onActivity: (UUID, ActivityEvent.Kind) -> Void = { _, _ in }
     /// Yardımcıyla bağlantı yeniden kurulup profiller okunduktan sonra çalışır (SSH sunucu listesi gibi aynı
     /// bağlantıyı kullanan hizmetler kendini burada yeniler). Yeniden bağlanan her yol `retryHelper` üzerinden geçer.
     var onHelperReconnected: () async -> Void = {}
@@ -58,6 +64,8 @@ final class VPNModel: ObservableObject {
     private var meterTask: Task<Void, Never>?
     private var panelVisible = false
     private var retryingHelper = false
+    private var failedReadings = 0
+    private var eventDetector = VPNEventDetector()
 
     var isSimulated: Bool { service.isSimulated }
     private var helperInstalledOverride: Bool?
@@ -81,7 +89,8 @@ final class VPNModel: ObservableObject {
     init(
         service: VPNService, entries: [ProfileEntry], status: TunnelStatus, noResponse: Bool = false,
         helperInfo: HelperInfo? = nil, helperInstalled: Bool? = nil,
-        traffic: TrafficReading? = nil, now: Date = Date(), lastUsedID: UUID? = nil,
+        traffic: TrafficReading? = nil, trafficHistory: TrafficHistory = TrafficHistory(), trafficUnreadable: Bool = false,
+        now: Date = Date(), lastUsedID: UUID? = nil,
         registrar: HelperRegistering? = nil, registration: VersionRegistration = .idle
     ) {
         self.service = service
@@ -96,6 +105,8 @@ final class VPNModel: ObservableObject {
         self.status = status
         self.noResponse = noResponse
         self.traffic = traffic
+        self.trafficHistory = trafficHistory
+        self.trafficUnreadable = trafficUnreadable
         self.now = now
         self.lastUsedID = lastUsedID
     }
@@ -277,6 +288,8 @@ final class VPNModel: ObservableObject {
     func retryHelper() {
         guard !retryingHelper else { return }
         retryingHelper = true
+        // Yeniden bağlanınca gelen ilk durum hareket sayılmaz.
+        eventDetector.rebase()
         Task {
             defer { retryingHelper = false }
             if await service.reconnect() {
@@ -354,6 +367,7 @@ final class VPNModel: ObservableObject {
     // MARK: Durum akışı
 
     private func apply(_ next: TunnelStatus) {
+        if let event = eventDetector.observe(next) { onActivity(event.subject, event.kind) }
         let previous = status
         guard next != previous else { return }
         if let intent, intent.isSettled(by: next, previous: previous) { end(intent) }
@@ -419,9 +433,14 @@ final class VPNModel: ObservableObject {
             meterTask?.cancel()
             meterTask = nil
             if traffic != nil { traffic = nil }
+            // Ölçüm durunca geçmiş de atılır: eski hızlar bir sonraki açılışta görünmez.
+            if trafficHistory != TrafficHistory() { trafficHistory = TrafficHistory() }
+            if trafficUnreadable { trafficUnreadable = false }
+            failedReadings = 0
             return
         }
         guard meterTask == nil else { return }
+        if service.isSimulated, case .on(let since) = status.state { seedSimulatedHistory(since: since) }
         sampleTraffic()
         meterTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -430,6 +449,17 @@ final class VPNModel: ObservableObject {
                 self?.sampleTraffic()
             }
         }
+    }
+
+    /// Deneme kipinde sahte sayaç zamanın işlevidir; grafik ilk açılışta da dolu görünsün diye son dakika önceden hesaplanır.
+    private func seedSimulatedHistory(since: Date) {
+        let current = Date()
+        var history = TrafficHistory()
+        for ago in stride(from: TrafficHistory.window, to: 0, by: -2) {
+            let time = current.addingTimeInterval(-ago)
+            history.add(SimulatedTraffic.reading(since: since, now: time), at: time)
+        }
+        trafficHistory = history
     }
 
     private func sampleTraffic() {
@@ -445,6 +475,23 @@ final class VPNModel: ObservableObject {
             reading = nil
         }
         if traffic != reading { traffic = reading }
+        recordHistory(reading, at: current)
         if TrafficFormat.duration(since: since, now: current) != TrafficFormat.duration(since: since, now: now) { now = current }
+    }
+
+    /// Okunamayan sayaç geçmişi sıfırlar; "okunamadı" ancak art arda ikinci başarısızlıkta söylenir (tünel arayüzü
+    /// bağlanır bağlanmaz henüz görünmeyebilir).
+    private func recordHistory(_ reading: TrafficReading?, at time: Date) {
+        guard let reading else {
+            failedReadings += 1
+            if trafficHistory != TrafficHistory() { trafficHistory = TrafficHistory() }
+            if failedReadings >= 2, !trafficUnreadable { trafficUnreadable = true }
+            return
+        }
+        failedReadings = 0
+        if trafficUnreadable { trafficUnreadable = false }
+        var next = trafficHistory
+        next.add(reading, at: time)
+        trafficHistory = next
     }
 }

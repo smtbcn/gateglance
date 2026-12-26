@@ -22,6 +22,10 @@ final class SSHModel: ObservableObject {
     @Published private(set) var busy: Set<UUID> = []
     /// "Anahtarla atlanabilir" uyarısı gereken Şifreli sunucular.
     @Published private(set) var bypassWarnings: Set<UUID> = []
+    /// Sunucuların açık terminal oturumları (ana sayfa). Kaydı olmayan sunucu için kullanım bilinmiyor demektir.
+    @Published private(set) var usage: [UUID: ServerUsage] = [:]
+    /// Deneme kipinde: yüklenen listeden örnek kullanım üretir. Gerçek kipte nil.
+    var previewUsage: (([SSHServerEntry]) -> [UUID: ServerUsage])?
 
     @Published private(set) var connector: SSHConnectorStatus?
     @Published private(set) var connectorBusy = false
@@ -53,6 +57,11 @@ final class SSHModel: ObservableObject {
     var onHostKeyChanged: (UUID) -> Void = { _ in }
 
     private var streamTask: Task<Void, Never>?
+    private var eventTask: Task<Void, Never>?
+    /// Oturum katmanından gelen "girdi" ve "giriş engellendi" kayıtları.
+    var onActivity: (ActivityEvent) -> Void = { _ in }
+    private var usageTask: Task<Void, Never>?
+    private var panelVisible = false
     private var sessionStart: Task<Void, Never>?
     private var started = false
     private var reloadGeneration = 0
@@ -74,8 +83,10 @@ final class SSHModel: ObservableObject {
         states: [UUID: SSHSessionState] = [:], connector: SSHConnectorStatus? = nil,
         bypass: Set<UUID> = [], loadError: String? = nil, rowNotices: [UUID: String] = [:],
         busy: Set<UUID> = [], connectorError: String? = nil, connectorPending: ConnectorAction? = nil,
-        sessionError: String? = nil, tryResults: [UUID: SSHTryResult] = [:], trying: Set<UUID> = []
+        sessionError: String? = nil, tryResults: [UUID: SSHTryResult] = [:], trying: Set<UUID> = [],
+        usage: [UUID: ServerUsage] = [:]
     ) {
+        self.usage = usage
         self.tryResults = tryResults
         self.trying = trying
         self.sessionError = sessionError
@@ -112,10 +123,16 @@ final class SSHModel: ObservableObject {
             guard let self else { return }
             await reload()
             await refreshConnector()
+            eventTask = Task { [weak self] in
+                guard let self else { return }
+                for await event in await sessions.activityEvents() { onActivity(event) }
+            }
             let stream = await sessions.stateUpdates()
             for await next in stream {
                 states = next
                 for id in keyChanges.update(next) { onHostKeyChanged(id) }
+                // Sunucu durumu değişince (ana bağlantı açıldı ya da kapandı) oturum sayısı bir kez yenilenir.
+                if panelVisible { Task { await refreshUsage() } }
             }
         }
     }
@@ -127,6 +144,8 @@ final class SSHModel: ObservableObject {
         guard sessionRunning else { return }
         sessionRunning = false
         streamTask?.cancel()
+        eventTask?.cancel()
+        usageTask?.cancel()
         await sessions.stop()
     }
 
@@ -147,6 +166,7 @@ final class SSHModel: ObservableObject {
             // Silinen sunucunun eski uyarıları ve durumları kalmasın.
             let ids = Set(loaded.map(\.id))
             rowNotices = rowNotices.filter { ids.contains($0.key) }
+            usage = previewUsage?(loaded) ?? usage.filter { ids.contains($0.key) }
             if sessionRunning {
                 await sessions.serversChanged(loaded)
                 // Kaydı değişen sunucunun eski hata satırı kalmasın (ör. yeni anahtar onaylandı): sonraki bağlantıda yeniden denenir.
@@ -162,6 +182,40 @@ final class SSHModel: ObservableObject {
             guard generation == reloadGeneration else { return }
             loadError = SSHPresentation.failureText(error, action: .load)
         }
+    }
+
+    // MARK: Oturum ölçümü
+
+    /// Ölçüm aralığı: yalnız panel açıkken ve yalnız bilgi amaçlıdır.
+    static let usageInterval: Duration = .seconds(2)
+
+    /// Panel açıkken 2 sn'de bir yerel oturum sayısı ve programları okunur. Deneme kipinde (`previewUsage`) ölçüm yoktur.
+    private func startUsagePolling() {
+        guard previewUsage == nil, usageTask == nil else { return }
+        usageTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                await refreshUsage()
+                try? await Task.sleep(for: Self.usageInterval)
+            }
+        }
+    }
+
+    /// Panel kapanınca ölçüm durur ve kullanım silinir (kapalıyken eski sayı gösterilmez).
+    private func stopUsagePolling() {
+        usageTask?.cancel()
+        usageTask = nil
+        if previewUsage == nil, !usage.isEmpty { usage = [:] }
+    }
+
+    func refreshUsage() async {
+        guard panelVisible, previewUsage == nil else { return }
+        let measured = await sessions.usage()
+        // Ölçüm sürerken panel kapanmış olabilir.
+        guard panelVisible else { return }
+        let ids = Set(entries.map(\.id))
+        let next = measured.filter { ids.contains($0.key) }
+        if next != usage { usage = next }
     }
 
     func retryLoad() {
@@ -182,9 +236,12 @@ final class SSHModel: ObservableObject {
     /// Panel açılınca ve kapanınca çağrılır. Açılışta liste yenilenir (zamanlayıcı yok); kapanınca satır uyarıları atılır.
     /// Panel sonuç adımında kapandıysa o sunucuların deneme sonuçları (`keepingResultsFor`) yeniden açılınca da görünür.
     func setPanelVisible(_ visible: Bool, keepingResultsFor keep: Set<UUID> = []) {
+        panelVisible = visible
         if visible {
             Task { await reload() }
+            startUsagePolling()
         } else {
+            stopUsagePolling()
             if !rowNotices.isEmpty { rowNotices = [:] }
             let kept = tryResults.filter { keep.contains($0.key) }
             if kept.count != tryResults.count { tryResults = kept }

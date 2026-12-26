@@ -20,6 +20,8 @@ public struct SSHRunLayout: Sendable, Equatable {
     public var masterDirectory: String { base.path + "/m" }
     public var knownHostsDirectory: String { base.path + "/kh" }
     public var registryPath: String { base.path + "/surecler.json" }
+    /// "Son hareketler" kayıt dosyası (`ActivityStore`).
+    public var activityPath: String { base.path + "/hareketler.json" }
 
     public func runFile(alias: String) -> String { runDirectory + "/" + alias + ".conf" }
     public func controlPath(for id: UUID) -> String { masterDirectory + "/" + Self.shortID(id) }

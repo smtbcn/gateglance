@@ -46,12 +46,12 @@ final class PanelController: NSObject {
     var anchorFrame: () -> NSRect? = { nil }
     var onVisibilityChange: ((Bool) -> Void)?
 
-    init(vpn: VPNModel, ssh: SSHModel, settings: Settings, loginItem: LoginItem) {
+    init(vpn: VPNModel, ssh: SSHModel, activity: ActivityModel? = nil, settings: Settings, loginItem: LoginItem) {
         self.vpn = vpn
         self.ssh = ssh
         self.settings = settings
         self.loginItem = loginItem
-        navigator = PanelNavigator(vpn: vpn, ssh: ssh)
+        navigator = PanelNavigator(vpn: vpn, ssh: ssh, activity: activity ?? ActivityModel())
         super.init()
         navigator.closePanel = { [weak self] in self?.hide() }
         navigator.pickKeyFile = { [weak self] directory in await self?.pickKeyFile(startingIn: directory) }
@@ -95,6 +95,8 @@ final class PanelController: NSObject {
             return
         }
         isOpen = true
+        // Her açılış ana sayfadan başlar; kaydedilmemiş form, süren iş ya da sonuç adımı varsa o ekranda kalınır.
+        navigator.panelWillOpen()
         let window = makeWindow()
         self.window = window
         place(window)
@@ -111,7 +113,8 @@ final class PanelController: NSObject {
         onVisibilityChange?(true)
     }
 
-    /// Paneli gerçekten kapatır. Formun sırları temizlenir, içerik atılır; ekran ve model yeniden açılışta kaldığı yerden sürer.
+    /// Paneli gerçekten kapatır. Formun sırları temizlenir, içerik atılır; kaydedilmemiş ya da süren iş varsa yeniden
+    /// açılışta o ekranda sürer, yoksa ana sayfadan başlanır.
     func hide() {
         guard isOpen else { return }
         isOpen = false

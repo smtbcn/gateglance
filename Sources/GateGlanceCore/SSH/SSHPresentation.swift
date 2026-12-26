@@ -111,7 +111,7 @@ public enum SSHPresentation {
             }
             switch session ?? .closed {
             case .open:
-                return RowStatus(text: "Şifresiz · Bağlı", tone: .good)
+                return RowStatus(text: connectedText, tone: .good)
             case .opening:
                 return RowStatus(text: "Şifresiz · Bağlanıyor…")
             case .failed(let failure):
@@ -122,9 +122,54 @@ public enum SSHPresentation {
                 )
             case .closed:
                 if vpn == .missing { return RowStatus(text: "Şifresiz · VPN kapalı", help: vpnHelp) }
-                return RowStatus(text: "Şifresiz")
+                return RowStatus(text: readyText)
             }
         }
+    }
+
+    /// Şifresiz, giriş bilgisi tamam, bağlantı henüz yok: sorun yok, ilk girişte bağlanır.
+    private static let readyText = "Hazır"
+    private static let connectedText = "Şifresiz · Bağlı"
+    /// Şifreli sunucunun ana sayfadaki satırı (başka söylenecek durum yokken).
+    public static let promptHomeSentence = "Terminalde girerken şifre sorar"
+
+    /// Ana sayfadaki sunucu satırının durum metni. Satırın (`rowStatus`) durumuna kullanım bilgisini ekler; mod öneki
+    /// ("Şifresiz · ") yazılmaz. Kullanım ölçülemediyse (`usage` nil ya da oturum sayısı nil) sayı uydurulmaz.
+    /// `lastEntry`: bu sunucuya en son girilen an; yalnız "Hazır" satırında kullanılır.
+    public static func homeStatus(
+        entry: SSHServerEntry, session: SSHSessionState?, vpn: VPNNeed = .none, bypassWarning: Bool = false,
+        usage: ServerUsage? = nil, lastEntry: Date? = nil, now: Date = Date(), calendar: Calendar = .current
+    ) -> String {
+        let server = entry.server
+        guard server.accessEnabled else { return "Kapalı" }
+        let row = rowStatus(entry: entry, session: session, vpn: vpn, bypassWarning: bypassWarning)
+        switch server.mode {
+        case .prompt:
+            return row.text == modeLabel(.prompt) ? promptHomeSentence : withoutModePrefix(row.text, mode: .prompt)
+        case .passwordless:
+            switch row.text {
+            case connectedText:
+                guard let sessions = usage?.sessions else { return "Bağlı" }
+                return sessions >= 1 ? "Kullanılıyor · \(sessions) oturum" : "Bağlı · boşta"
+            case readyText:
+                guard let lastEntry else { return readyText }
+                return "\(readyText) · son giriş " + ClockText.short(lastEntry, now: now, calendar: calendar)
+            default:
+                return withoutModePrefix(row.text, mode: .passwordless)
+            }
+        }
+    }
+
+    /// Ana sayfada sunucunun sağında yazan programlar: en çok ikisi, fazlası "+N". Boşsa nil.
+    public static func homePrograms(_ usage: ServerUsage?) -> String? {
+        guard let programs = usage?.programs, !programs.isEmpty else { return nil }
+        let shown = programs.prefix(2).joined(separator: ", ")
+        return programs.count > 2 ? shown + " +\(programs.count - 2)" : shown
+    }
+
+    private static func withoutModePrefix(_ text: String, mode: SSHMode) -> String {
+        let prefix = modeLabel(mode) + " · "
+        return text.hasPrefix(prefix) ? String(text.dropFirst(prefix.count)) : text
     }
 
     private static let vpnHelp = "Bu sunucuya girmek için seçilen VPN açık değil."

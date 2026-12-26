@@ -8,7 +8,8 @@ import SwiftUI
 final class AutomationFrames {
     static let shared = AutomationFrames()
     static let isEnabled = ProcessInfo.processInfo.environment["GATEGLANCE_SELF_CHECK"] != nil
-    static let cardSwitch = "kart-anahtari"
+    /// Soldaki açma anahtarı (kartın gösterdiği profilin satırı).
+    static let vpnSwitch = "vpn-anahtari"
     /// Panelin kök görünümündeki adlı koordinat alanı; kök, barındıran görünümde güvenli alan kadar içeridedir.
     static let rootSpace = "gg-panel-kok"
 

@@ -40,6 +40,9 @@ actor PreviewSSHSessionService: SSHSessionService {
     private let delay: Duration
     /// Durum sorgusunun yanıt süresi. Çok uzun verilirse durum "denetleniyor" kalır (anlık görüntü için).
     private let statusDelay: Duration?
+    /// Testler için: `usage()` bu değeri verir ve çağrıları sayar (gerçek ölçüm yok).
+    private var measuredUsage: [UUID: ServerUsage] = [:]
+    private(set) var usageCalls = 0
 
     init(
         connector: SSHConnectorStatus = .notInstalled, keys: [SSHHostKey] = PreviewSSHSamples.scannedKeys,
@@ -52,6 +55,13 @@ actor PreviewSSHSessionService: SSHSessionService {
     }
 
     func start() async throws {}
+
+    func setMeasuredUsage(_ value: [UUID: ServerUsage]) { measuredUsage = value }
+
+    func usage() async -> [UUID: ServerUsage] {
+        usageCalls += 1
+        return measuredUsage
+    }
 
     func stop() async {
         for continuation in continuations.values { continuation.finish() }
@@ -156,4 +166,51 @@ struct PreviewSSHImporter: SSHImportService {
 
     func readKey(path: String) throws -> Data { Data() }
     func keyFiles() async -> [SSHKeyFileInfo] { [] }
+}
+
+/// Deneme kipi ve anlık görüntüler için ana sayfanın örnek verisi: sunucu kullanımı ve son hareketler. Gerçek toplama
+/// bu verinin yerine geçer; buradaki değerler hiçbir yere yazılmaz.
+enum PreviewHome {
+    /// `FakeSSHServerService.samples` ile aynı kimlikli üçüncü örnek sunucu (erişimi kapalı).
+    static let thirdServerID = UUID(uuidString: "5E2A0001-0000-4000-8000-000000000003")!
+
+    /// Deneme kipinde gösterilen sunucular: iki örnek kayıt ve erişimi kapalı üçüncü bir Şifresiz sunucu.
+    static var serverSeeds: [FakeSSHServerService.Seed] {
+        FakeSSHServerService.samples + [
+            FakeSSHServerService.Seed(
+                server: SSHServer(
+                    id: thirdServerID, alias: "sunucu3", host: "sunucu3.example.com", username: "deneme", mode: .passwordless,
+                    accessEnabled: false, hostKeys: [FakeSSHServerService.sampleHostKey]
+                ),
+                password: Secret("ornek-sifre")
+            ),
+        ]
+    }
+
+    /// Erişimi açık ilk Şifresiz sunucuda iki oturum (Claude ve Terminal), diğer Şifresizlerde oturum yok.
+    static func usage(for entries: [SSHServerEntry]) -> [UUID: ServerUsage] {
+        var result: [UUID: ServerUsage] = [:]
+        var first = true
+        for entry in entries where entry.server.mode == .passwordless && entry.server.accessEnabled {
+            result[entry.id] = first ? ServerUsage(sessions: 2, programs: ["Claude", "Terminal"]) : ServerUsage(sessions: 0)
+            first = false
+        }
+        return result
+    }
+
+    /// Son hareketler: dakikalar ve saatler öncesine dağılmış altı örnek (en yeni başta olacak şekilde sıralanır).
+    static func activity(vpnID: UUID?, servers: [UUID], now: Date) -> [ActivityEvent] {
+        guard let vpnID else { return [] }
+        let busy = servers.count > 1 ? servers[1] : (servers.first ?? UUID())
+        let other = servers.first ?? busy
+        func ago(_ minutes: Double) -> Date { now.addingTimeInterval(-minutes * 60) }
+        return [
+            ActivityEvent(subject: busy, kind: .serverEntered, program: "Claude", date: ago(4)),
+            ActivityEvent(subject: busy, kind: .serverEntered, program: "Terminal", date: ago(11)),
+            ActivityEvent(subject: other, kind: .serverBlocked, program: "Terminal", date: ago(37)),
+            ActivityEvent(subject: vpnID, kind: .vpnConnected, date: ago(83)),
+            ActivityEvent(subject: vpnID, kind: .vpnDropped, date: ago(171)),
+            ActivityEvent(subject: vpnID, kind: .vpnDisconnected, date: ago(260)),
+        ]
+    }
 }

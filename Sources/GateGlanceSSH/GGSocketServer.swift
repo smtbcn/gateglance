@@ -8,6 +8,9 @@ enum GGRequest: Equatable {
     case prepare(alias: String)
     /// `askpass <numara: 32 onaltılık> <istem: onaltılık>`
     case askpass(nonce: String, prompt: String)
+    /// `engellendi <ad>`: gg-ssh kapalı bir sunucu için ssh'ı durdurdu. Yalnız hareket kaydı içindir; hiçbir erişim
+    /// kararını, engeli ya da durumu değiştirmez.
+    case blocked(alias: String)
 
     static func parse(_ line: [UInt8]) -> GGRequest? {
         let parts = line.split(separator: UInt8(ascii: " "), omittingEmptySubsequences: false)
@@ -16,6 +19,9 @@ enum GGRequest: Equatable {
         case "hazirla" where parts.count == 2:
             let alias = String(decoding: parts[1], as: UTF8.self)
             return SSHConfigValues.isValidAlias(alias) ? .prepare(alias: alias) : nil
+        case "engellendi" where parts.count == 2:
+            let alias = String(decoding: parts[1], as: UTF8.self)
+            return SSHConfigValues.isValidAlias(alias) ? .blocked(alias: alias) : nil
         case "askpass" where parts.count == 3:
             let nonce = String(decoding: parts[1], as: UTF8.self)
             guard AskpassNonce.isValid(nonce), let prompt = decodeHex(Array(parts[2])), prompt.count <= 512 else { return nil }
@@ -57,9 +63,22 @@ enum AskpassNonce {
 /// İsteklerin uygulamadaki karşılıkları.
 struct GGSocketHandlers: Sendable {
     /// Ad kayıtlıysa ayar dosyasını yazar ve true döner. Uzun sürecekse önce `wait()` çağrılır ("bekle" gider).
-    var prepare: @Sendable (_ alias: String, _ wait: @escaping @Sendable () -> Void) async -> Bool
+    /// `peer` gg-ssh'in kendisidir (hareket kaydı için ssh süreci buradan bulunur); karar vermede kullanılmaz.
+    var prepare: @Sendable (_ peer: PeerCredentials, _ alias: String, _ wait: @escaping @Sendable () -> Void) async -> Bool
     /// Bütün denetimler geçerse yanıtlanacak sır; değilse nil.
     var askpass: @Sendable (_ peer: PeerCredentials, _ nonce: String, _ prompt: String) async -> Secret?
+    /// `engellendi`: yalnız kayıt tutar, hemen döner ("tamam" yanıtı dönüşten sonra gider).
+    var blocked: @Sendable (_ peer: PeerCredentials, _ alias: String) async -> Void
+
+    init(
+        prepare: @escaping @Sendable (_ peer: PeerCredentials, _ alias: String, _ wait: @escaping @Sendable () -> Void) async -> Bool,
+        askpass: @escaping @Sendable (_ peer: PeerCredentials, _ nonce: String, _ prompt: String) async -> Secret?,
+        blocked: @escaping @Sendable (_ peer: PeerCredentials, _ alias: String) async -> Void = { _, _ in }
+    ) {
+        self.prepare = prepare
+        self.askpass = askpass
+        self.blocked = blocked
+    }
 }
 
 /// `~/.gateglance/s` unix soketi. Karşı uç aynı kullanıcı olmalı; istek boyutu ve okuma süresi sınırlıdır.
@@ -230,8 +249,11 @@ final class GGSocketServer: @unchecked Sendable {
         Task.detached { [self] in
             switch request {
             case .prepare(let alias):
-                let yes = await handlers.prepare(alias) { Self.send(fd, "bekle\n") }
+                let yes = await handlers.prepare(peer, alias) { Self.send(fd, "bekle\n") }
                 Self.send(fd, yes ? "evet\n" : "hayir\n")
+            case .blocked(let alias):
+                await handlers.blocked(peer, alias)
+                Self.send(fd, "tamam\n")
             case .askpass(let nonce, let prompt):
                 if let secret = await handlers.askpass(peer, nonce, prompt) {
                     if Self.send(fd, "evet\n") {

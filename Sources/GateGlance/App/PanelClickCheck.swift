@@ -29,7 +29,7 @@ struct LatencyVPNService: VPNService {
     func statusUpdates() async -> AsyncStream<TunnelStatus> { await base.statusUpdates() }
 }
 
-/// `GATEGLANCE_SELF_CHECK=panel-click` (yalnız deneme kipinde): paneli açar, kartın anahtarına süreç içinden gerçek
+/// `GATEGLANCE_SELF_CHECK=panel-click` (yalnız deneme kipinde): paneli açar, soldaki açma anahtarına süreç içinden gerçek
 /// `NSEvent` fare olayları yollar (kaydırma yok, tek tık) ve karttaki durumun ne zaman değiştiğini ölçer. Fare ya da
 /// ekran ele geçirilmez: olaylar `NSApp.postEvent` ve `NSWindow.sendEvent` ile yalnız bu sürecin penceresine gider.
 /// Çıktı satırları `ok`/`HATA` ile başlar; bir HATA varsa süreç 1 ile biter.
@@ -61,7 +61,7 @@ final class PanelClickCheck {
         if KeyboardFocusVisibility.shared.isKeyboardNavigating { fail("fareyle açılan panelde odak halkası görünür durumda") }
         else { pass("fareyle açılan panelde odak halkası görünmüyor") }
 
-        // 2) Bağlan: tek tık (kaydırma yok). Hizmet yanıtı gecikse de kart hemen "Bağlanıyor…", anahtar açık.
+        // 2) Bağlan: tek tık (kaydırma yok). Hizmet yanıtı gecikse de kart hemen "Bağlanıyor…", anahtar açık; ekran değişmez.
         await clickAndMeasure(in: window, expectTitle: "Bağlanıyor…", expectSwitch: "açık", phase: "bağlan (panel anahtar=\(window.isKeyWindow))")
         if rejecting {
             // Ret gelince kart eski durumuna döner ve uyarı gösterir.
@@ -73,6 +73,7 @@ final class PanelClickCheck {
         }
         guard await waitUntil(6, { self.model.status.state.isOn }) else { return finish("bağlantı kurulmadı: \(model.status.state)") }
         pass("bağlantı kuruldu")
+        panel.navigator.route == .home ? pass("anahtar ekranı değiştirmedi (ana sayfa)") : fail("anahtar ekranı değiştirdi: \(panel.navigator.route)")
 
         // 3) Kapat: tek tık. Kart hemen "Kapanıyor…", anahtar kapalı.
         await clickAndMeasure(in: window, expectTitle: "Kapanıyor…", expectSwitch: "kapalı", phase: "kapat (panel anahtar=\(window.isKeyWindow))")
@@ -186,18 +187,17 @@ final class PanelClickCheck {
         panel.isOpen && navigator.question != nil ? pass("yarım formda simge tıklaması: panel açık, soru kartı çıktı") : fail("simge tıklaması soru açmadı (açık=\(panel.isOpen))")
 
         // İkinci yanıt: "Kaydetmeden kapat".
-        let old = navigator.profileEditor
         await navigator.confirmQuestion()
         await spin(0.3)
         !panel.isOpen ? pass("Kaydetmeden kapat: panel kapandı") : fail("Kaydetmeden kapat paneli kapatmadı")
         panel.show()
         await spin(0.3)
-        navigator.route == .profileEditor && navigator.profileEditor !== old && navigator.profileEditor?.draft.name == ""
-            ? pass("yeniden açılınca aynı ekran, yazılanlar silinmiş")
+        navigator.route == .home && navigator.profileEditor == nil
+            ? pass("yeniden açılınca ana sayfa, yazılanlar silinmiş")
             : fail("yeniden açılış: ekran=\(navigator.route) ad='\(navigator.profileEditor?.draft.name ?? "-")'")
     }
 
-    /// Kapanınca formdaki şifre silinir; yeniden açılınca son ekranda devam edilir.
+    /// Kapanınca formdaki şifre silinir; yeniden açılınca ana sayfadan başlanır (kaydedilmemiş yazı varsa form kalır).
     private func checkSecretsAndLastScreen() async {
         let navigator = panel.navigator
         if !panel.isOpen { panel.show(); await spin(0.3) }
@@ -211,8 +211,19 @@ final class PanelClickCheck {
         model?.password == "" ? pass("kapanınca profil formunun şifresi silindi") : fail("kapanınca şifre silinmedi")
         panel.show()
         await spin(0.3)
-        navigator.route == .profileEditor ? pass("yeniden açılınca son ekran: profil formu") : fail("yeniden açılış ekranı \(navigator.route)")
+        navigator.route == .home ? pass("yeniden açılınca ana sayfa (temiz form atıldı)") : fail("yeniden açılış ekranı \(navigator.route)")
+        navigator.showProfileEditor(for: nil)
+        await spin(0.1)
+        navigator.profileEditor?.draft.name = "Yarım profil"
+        panel.hide()
+        await spin(0.2)
+        panel.show()
+        await spin(0.3)
+        navigator.route == .profileEditor && navigator.profileEditor?.draft.name == "Yarım profil"
+            ? pass("kaydedilmemiş yazı varken yeniden açılınca form yerinde")
+            : fail("yazılı form kayboldu: ekran=\(navigator.route)")
         navigator.back()
+        if navigator.question != nil { await navigator.confirmQuestion() }
         await spin(0.1)
 
         // Sunucu formundaki şifre ve ayrıntı ekranı.
@@ -236,7 +247,7 @@ final class PanelClickCheck {
             await spin(0.2)
             panel.show()
             await spin(0.3)
-            navigator.route == .server(second.id) ? pass("yeniden açılınca son ayrıntı ekranı (sunucu)") : fail("son ekran kaybolmuş: \(navigator.route)")
+            navigator.route == .home ? pass("yeniden açılınca ayrıntı değil ana sayfa") : fail("ana sayfa yerine: \(navigator.route)")
         }
         panel.hide()
         await spin(0.2)
@@ -270,7 +281,7 @@ final class PanelClickCheck {
 
     private func clickAndMeasure(in window: NSWindow, expectTitle: String, expectSwitch: String, phase: String) async {
         guard let point = Self.locateCardSwitch(in: window) else {
-            fail("\(phase): kart anahtarı bulunamadı")
+            fail("\(phase): soldaki anahtar bulunamadı")
             return
         }
         let before = model.cardText.title
@@ -324,7 +335,7 @@ final class PanelClickCheck {
     /// Kart anahtarının pencere koordinatındaki merkezi: önce görünümün bildirdiği çerçeve (`AutomationFrames`),
     /// yoksa hiyerarşideki ilk `NSSwitch` (eski `Toggle`).
     static func locateCardSwitch(in window: NSWindow) -> NSPoint? {
-        if let frame = AutomationFrames.shared.frames[AutomationFrames.cardSwitch], let host = window.contentView {
+        if let frame = AutomationFrames.shared.frames[AutomationFrames.vpnSwitch], let host = window.contentView {
             // Kök görünüm pencerenin içeriğini baştan sona doldurur; çerçeve sol üst köken, AppKit sol alt köken.
             let local = NSPoint(x: frame.midX, y: frame.midY)
             let flipped = host.isFlipped ? local : NSPoint(x: local.x, y: host.bounds.height - local.y)
@@ -335,7 +346,7 @@ final class PanelClickCheck {
     }
 
     static func switchValue(in window: NSWindow) -> String {
-        if let value = AutomationFrames.shared.values[AutomationFrames.cardSwitch] { return value }
+        if let value = AutomationFrames.shared.values[AutomationFrames.vpnSwitch] { return value }
         guard let control = firstSwitch(in: window.contentView) else { return "?" }
         return control.state == .on ? "açık" : "kapalı"
     }

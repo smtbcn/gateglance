@@ -5,8 +5,8 @@ import SwiftUI
 
 /// Panelin sağ sütununda gösterilen ekran. Formların modelleri `PanelNavigator` üzerinde durur.
 enum PanelRoute: Equatable {
-    /// Seçili öğe yok: ilk açılış ekranı ya da (VPN ve sunucu yokken) durum kartı.
-    case empty
+    /// Ana sayfa: VPN özeti, sunucular, son hareketler. Hiç VPN ve sunucu yokken ilk açılış içeriği.
+    case home
     case vpn(UUID)
     case server(UUID)
     case profileEditor
@@ -16,7 +16,7 @@ enum PanelRoute: Equatable {
 
     var isDetail: Bool {
         switch self {
-        case .empty, .vpn, .server: return true
+        case .home, .vpn, .server: return true
         default: return false
         }
     }
@@ -51,8 +51,9 @@ struct PanelQuestion: Identifiable {
 final class PanelNavigator: ObservableObject {
     let vpn: VPNModel
     let ssh: SSHModel
+    let activity: ActivityModel
 
-    @Published private(set) var route: PanelRoute = .empty
+    @Published private(set) var route: PanelRoute = .home
     @Published private(set) var question: PanelQuestion?
     @Published private(set) var questionBusy = false
     @Published private(set) var questionError: String?
@@ -60,7 +61,7 @@ final class PanelNavigator: ObservableObject {
     @Published private(set) var serverEditor: SSHEditorModel?
     @Published private(set) var importer: SSHImportModel?
     /// Son seçili ayrıntı ekranı; formdan ya da ayarlardan çıkınca buraya dönülür.
-    private(set) var selection: PanelRoute = .empty
+    private(set) var selection: PanelRoute = .home
 
     /// Kapanma isteği onaylandı (ya da sorulacak bir şey yok): paneli kapatır.
     var closePanel: () -> Void = {}
@@ -74,9 +75,10 @@ final class PanelNavigator: ObservableObject {
 
     private var cancellables = Set<AnyCancellable>()
 
-    init(vpn: VPNModel, ssh: SSHModel) {
+    init(vpn: VPNModel, ssh: SSHModel, activity: ActivityModel? = nil) {
         self.vpn = vpn
         self.ssh = ssh
+        self.activity = activity ?? ActivityModel()
         // Listeler değişince (kayıt, silme, yeniden yükleme) seçili öğenin hâlâ var olduğu denetlenir.
         Publishers.CombineLatest(vpn.$entries, ssh.$entries)
             .receive(on: DispatchQueue.main)
@@ -86,6 +88,9 @@ final class PanelNavigator: ObservableObject {
     }
 
     // MARK: Türetilmiş
+
+    /// Soldaki "Ana sayfa" satırı seçili mi.
+    var highlightsHome: Bool { route == .home }
 
     /// Soldan seçili görünen VPN: ayrıntısı açık olan ya da düzenlenen (yeni profil hiçbirini seçmez).
     var highlightedVPN: UUID? {
@@ -107,7 +112,7 @@ final class PanelNavigator: ObservableObject {
     /// Başlık çubuğundaki ekran adı.
     var title: String {
         switch route {
-        case .empty: return "GateGlance"
+        case .home: return "Ana sayfa"
         case .vpn(let id): return vpn.entry(id)?.profile.name ?? "VPN"
         case .server(let id): return ssh.entry(id)?.server.alias ?? "Sunucu"
         case .profileEditor: return profileEditor?.title ?? "Profil"
@@ -159,27 +164,23 @@ final class PanelNavigator: ObservableObject {
 
     // MARK: Seçim
 
-    /// İlk açılışta gösterilecek öğe: kartın gösterdiği VPN, yoksa ilk sunucu; hiçbiri yoksa nil.
-    var firstRoute: PanelRoute? {
-        if let entry = vpn.cardEntry { return .vpn(entry.id) }
-        if let server = ssh.entries.first { return .server(server.id) }
-        return nil
-    }
+    /// İlk açılışta ve yedek hedef olarak gösterilen ekran: ana sayfa.
+    var firstRoute: PanelRoute { .home }
 
     private func exists(_ target: PanelRoute) -> Bool {
         switch target {
+        case .home: return true
         case .vpn(let id): return vpn.entry(id) != nil
         case .server(let id): return ssh.entry(id) != nil
-        case .empty: return firstRoute == nil
         default: return false
         }
     }
 
-    /// Formdan çıkınca gidilecek ayrıntı: tercih edilen öğe varsa o, yoksa son seçim, yoksa kalan ilk öğe, yoksa boş ekran.
+    /// Formdan çıkınca gidilecek ayrıntı: tercih edilen öğe varsa o, yoksa son seçim, yoksa ana sayfa.
     private func detailAfterLeaving(preferring preferred: PanelRoute?) -> PanelRoute {
         if let preferred, exists(preferred) { return preferred }
-        if selection != .empty, exists(selection) { return selection }
-        return firstRoute ?? .empty
+        if selection != .home, exists(selection) { return selection }
+        return firstRoute
     }
 
     private func show(detail target: PanelRoute) {
@@ -187,18 +188,17 @@ final class PanelNavigator: ObservableObject {
         selection = target
     }
 
-    /// Listeler değişti: seçili öğe kaybolduysa kalan ilk öğeye ya da boş ekrana geçilir; hiçbiri seçili değilken öğe
-    /// gelirse ilki seçilir. Açık form ve ayarlar yerinde kalır.
+    /// Listeler değişti: seçili öğe kaybolduysa ana sayfaya dönülür. Açık form ve ayarlar yerinde kalır.
     func reconcile() {
         switch route {
         case .vpn(let id):
-            if vpn.entry(id) == nil { show(detail: firstRoute ?? .empty) }
+            if vpn.entry(id) == nil { show(detail: firstRoute) }
         case .server(let id):
-            if ssh.entry(id) == nil { show(detail: firstRoute ?? .empty) }
-        case .empty:
-            if let first = firstRoute { show(detail: first) }
+            if ssh.entry(id) == nil { show(detail: firstRoute) }
+        case .home:
+            break
         default:
-            if selection != .empty, !exists(selection) { selection = firstRoute ?? .empty }
+            if !exists(selection) { selection = firstRoute }
         }
     }
 
@@ -209,12 +209,6 @@ final class PanelNavigator: ObservableObject {
             discardForms()
             show(detail: target)
         }
-    }
-
-    /// Anahtara basınca: kaydedilmemiş form yoksa sağda o VPN açılır; varsa ekran bölünmez, soru sorulmaz.
-    func selectIfNoUnsavedForm(_ target: PanelRoute) {
-        guard !hasUnsavedForm, question == nil else { return }
-        select(target)
     }
 
     // MARK: Ekranlar
@@ -288,7 +282,15 @@ final class PanelNavigator: ObservableObject {
         }
     }
 
-    // MARK: Kapanma
+    // MARK: Açılış ve kapanma
+
+    /// Panel açılırken: ana sayfadan başlar. Kaydedilmemiş form, süren iş, sonuç adımı ya da açık soru varsa
+    /// (`isEngaged`) o ekranda kalır; açılırken bölünmez.
+    func panelWillOpen() {
+        guard !isEngaged else { return }
+        discardForms()
+        show(detail: firstRoute)
+    }
 
     /// Esc: soru açıksa soruyu iptal eder; yoksa kapatma isteği.
     func handleEscape() {

@@ -1,8 +1,9 @@
 import GateGlanceCore
 import SwiftUI
 
-/// Sol sütun (280 pt): VPN profilleri, sunucular; altta sürüm, deneme kipi rozeti, ayarlar ve çıkış. Liste taşarsa
-/// yalnız liste kayar, alt satır sabit kalır. Satırın kendisi sağda ayrıntıyı açar; anahtar bağımsızdır.
+/// Sol sütun (280 pt): "Ana sayfa", VPN profilleri, sunucular; altta sürüm, deneme kipi rozeti, ayarlar ve çıkış. Liste
+/// taşarsa yalnız liste kayar, alt satır sabit kalır. Satırın kendisi sağda ayrıntıyı açar; anahtar bağımsızdır ve
+/// ekranı değiştirmez: açma anahtarı yalnız burada durur.
 struct PanelSidebar: View {
     @ObservedObject var navigator: PanelNavigator
     @ObservedObject var vpn: VPNModel
@@ -12,6 +13,7 @@ struct PanelSidebar: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.l) {
+                    HomeListRow(navigator: navigator)
                     vpnSection
                     serverSection
                 }
@@ -138,6 +140,42 @@ private struct SidebarProblem: View {
     }
 }
 
+/// "Ana sayfa" satırı: ev simgesi ve ad. Sunucu ve VPN satırlarından alçaktır; anahtarı yoktur.
+private struct HomeListRow: View {
+    @ObservedObject var navigator: PanelNavigator
+
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let selected = navigator.highlightsHome
+        let shape = RoundedRectangle(cornerRadius: Radius.m, style: .continuous)
+        Button { navigator.select(.home) } label: {
+            HStack(spacing: Space.s) {
+                Image(systemName: "house")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(selected ? Color.textPrimary : Color.secondaryText)
+                    .frame(width: 12)
+                    .accessibilityHidden(true)
+                Text("Ana sayfa")
+                    .font(.rowTitle)
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, Space.s + 2)
+            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .keyboardFocusTone(cornerRadius: Radius.m)
+        .background(shape.fill(selected ? Color.surface : (hovering ? Color.primary.opacity(0.06) : Color.clear)))
+        .overlay(shape.strokeBorder(selected ? Color.controlBorder : Color.clear, lineWidth: 1))
+        .onHover { hovering = $0 }
+        .quickAnimation(reduceMotion, value: hovering)
+        .accessibilityLabel("Ana sayfa")
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
 /// Satırın ortak kabuğu: solda seçilebilir bilgi alanı, sağda bağımsız anahtar. Seçili satırın zemini belirgindir.
 struct SidebarRowShell<Info: View, Trailing: View>: View {
     let selected: Bool
@@ -188,6 +226,8 @@ struct VPNListRow: View {
     private var state: TunnelState { vpn.state(for: entry.id) }
     private var line: VPNLine { VPNLine(vpn: vpn, entry: entry) }
 
+    private var isOn: Bool { state == .connecting || state.isOn }
+
     private var switchDisabled: Bool {
         vpn.status.state == .disconnecting || vpn.displayStatus.state == .external
     }
@@ -214,14 +254,16 @@ struct VPNListRow: View {
             }
         } trailing: {
             PowerSwitch(
-                label: "\(entry.profile.name) bağlantısı", isOn: state == .connecting || state.isOn,
+                label: "\(entry.profile.name) bağlantısı", isOn: isOn,
                 isBusy: state == .connecting || state == .disconnecting, size: .regular
             ) { on in
-                // Kaydedilmemiş form yoksa sağda bu VPN açılır; işlem her durumda hemen yapılır.
-                navigator.selectIfNoUnsavedForm(.vpn(entry.id))
+                // Ekran değişmez; işlem hemen yapılır.
                 vpn.setOn(on, for: entry.id)
             }
             .disabled(switchDisabled)
+            // Denetim için yalnız kartın gösterdiği profilin anahtarı kaydedilir (tek tık ölçümü bunu tıklar).
+            .automationFrame(entry.id == vpn.cardEntry?.id ? AutomationFrames.vpnSwitch : "vpn-anahtari-\(entry.id.uuidString)",
+                             value: isOn ? "açık" : "kapalı")
         }
     }
 }

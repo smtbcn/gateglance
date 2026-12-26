@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let loginItem = LoginItem()
     private let model: VPNModel
     private let ssh: SSHModel
+    private let activity: ActivityModel
     private let notifier: Notifier
     private var panel: PanelController?
     private var menuBar: MenuBarController?
@@ -55,6 +56,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             vpn: service, isTestMode: isTestMode, testHome: environment["GATEGLANCE_TEST_SSH_HOME"], seedSamples: scenarioName != nil
         )
         ssh = SSHModel(servers: services.servers, sessions: services.sessions)
+        // Deneme kipinde ana sayfa örnek kullanım ve hareketle dolar; gerçek kipte boş başlar.
+        let sampling = scenarioName != nil && services.sessions is PreviewSSHSessionService
+        if sampling { ssh.previewUsage = PreviewHome.usage }
+        activity = ActivityModel(
+            events: sampling
+                ? PreviewHome.activity(vpnID: seed.first?.0.id, servers: PreviewHome.serverSeeds.map(\.server.id), now: Date()) : [],
+            store: services.activityStore
+        )
         ssh.bypassCheck = services.bypassCheck
         ssh.importer = services.importer
         if let refusal = services.refusal { ssh.reportSessionError(refusal) }
@@ -77,6 +86,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var refusal: String?
         /// ssh ayarından içe aktarma. Gerçekte ev klasörünü okur, taklitte örnek liste verir.
         var importer: SSHImportService?
+        /// Hareket kayıt dosyası; yalnız gerçek kipte. Deneme, test ve anlık görüntü kiplerinde nil (yalnız bellek).
+        var activityStore: ActivityStore?
     }
 
     /// Gerçek kipte sunucu kayıtları VPN ile aynı XPC istemcisidir (yeniden bağlanma ikisini birlikte kapsar) ve oturum
@@ -90,7 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let importer = SSHHomeImporter(home: configuration.homeDirectory, workDirectory: configuration.layout.base.path)
             return SSHServices(
                 servers: client, sessions: manager, registrar: XPCHelperRegistrar(), bypassCheck: bypassCheck(manager), refusal: nil,
-                importer: importer
+                importer: importer, activityStore: ActivityStore(path: configuration.layout.activityPath)
             )
         }
         var refusal: String?
@@ -101,7 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         return SSHServices(
-            servers: FakeSSHServerService(seed: seedSamples ? FakeSSHServerService.samples : []),
+            servers: FakeSSHServerService(seed: seedSamples ? PreviewHome.serverSeeds : []),
             sessions: PreviewSSHSessionService(), registrar: nil, bypassCheck: nil, refusal: refusal, importer: PreviewSSHImporter()
         )
     }
@@ -169,7 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainMenu.install(settingsTarget: self)
         observeTerminateSignal()
 
-        let panel = PanelController(vpn: model, ssh: ssh, settings: settings, loginItem: loginItem)
+        let panel = PanelController(vpn: model, ssh: ssh, activity: activity, settings: settings, loginItem: loginItem)
         self.panel = panel
         // Model geri çağrıları (anahtar, sonuç ekranı, sunucu anahtarı değişimi) paneli gerekirse açıp ekranı gösterir.
         model.openEditor = { [weak panel] id in panel?.present { $0.showProfileEditor(for: id) } }
@@ -178,6 +189,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ssh.onHostKeyChanged = { [weak panel] id in panel?.hostKeyChanged(id) }
         model.onConnected = { [weak self] in self?.notifier.requestAuthorizationIfNeeded() }
         model.onDropped = { [weak self] name in self?.notifier.notifyDropped(profileName: name) }
+        model.onActivity = { [weak self] id, kind in self?.activity.record(ActivityEvent(subject: id, kind: kind, date: Date())) }
+        ssh.onActivity = { [weak self] event in self?.activity.record(event) }
+        Task { await activity.loadStored() }
 
         let menuBar = MenuBarController(model: model)
         menuBar.onClick = { [weak panel] in panel?.toggleFromStatusItem() }

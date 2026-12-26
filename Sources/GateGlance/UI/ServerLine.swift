@@ -57,7 +57,15 @@ struct ServerLine {
         return Detail(symbol: nil, tone: .neutral, text: SSHPresentation.modeLabel(server.mode), lines: 1)
     }
 
-    static let promptSentence = "Terminalde girerken şifre sorar"
+    /// Ana sayfadaki satırın durum metni (kip öneki yok; kullanım ve son giriş bilgisiyle).
+    func homeText(usage: ServerUsage?, lastEntry: Date?) -> String {
+        SSHPresentation.homeStatus(
+            entry: entry, session: ssh.states[entry.id], vpn: vpnNeed, bypassWarning: ssh.bypassWarnings.contains(entry.id),
+            usage: usage, lastEntry: lastEntry
+        )
+    }
+
+    static let promptSentence = SSHPresentation.promptHomeSentence
 
     /// Kip rozette ya da sütunda yazdığı için durum metnindeki "Şifreli · " öneki atılır.
     static func detail(_ text: String, mode: SSHMode) -> String? {

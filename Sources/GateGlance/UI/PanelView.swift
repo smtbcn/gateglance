@@ -13,8 +13,8 @@ struct PanelActions {
     var quit: () -> Void = {}
 }
 
-/// Menü simgesinin açtığı tek geniş panel (760x520): solda VPN ve sunucu listesi (280 pt), sağda seçilen öğenin ayrıntısı
-/// ya da form. Soru kartı (kaydedilmemiş değişiklik, silme onayı) panelin içinde, tüm içeriğin üstünde açılır.
+/// Menü simgesinin açtığı tek geniş panel (760x520): solda "Ana sayfa", VPN ve sunucu listesi (280 pt), sağda ana sayfa,
+/// seçilen öğenin ayrıntısı ya da form. Soru kartı (kaydedilmemiş değişiklik, silme onayı) panelin içinde, tüm içeriğin üstünde açılır.
 struct PanelRootView: View {
     @ObservedObject var navigator: PanelNavigator
     @ObservedObject var vpn: VPNModel
@@ -70,16 +70,25 @@ struct PanelDetailPane: View {
     var body: some View {
         VStack(spacing: 0) {
             PanelHeaderBar(title: navigator.title, back: navigator.showsBack ? { navigator.back() } : nil)
+            if showsNoticeStrip { PanelNoticeStrip(vpn: vpn) }
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    /// Geçiş sorusu ve işlem bildirimi ana sayfada ve VPN ayrıntısında kartın içinde görünür; diğer ekranlarda ince şeritte.
+    private var showsNoticeStrip: Bool {
+        switch navigator.route {
+        case .home, .vpn: return false
+        default: return PanelNoticeStrip.message(vpn) != nil
         }
     }
 
     @ViewBuilder
     private var content: some View {
         switch navigator.route {
-        case .empty:
-            emptyContent
+        case .home:
+            HomeView(navigator: navigator, vpn: vpn, ssh: ssh, activity: navigator.activity)
         case .vpn(let id):
             VPNDetailView(navigator: navigator, vpn: vpn, id: id)
         case .server(let id):
@@ -95,28 +104,56 @@ struct PanelDetailPane: View {
             SettingsView(settings: settings, loginItem: loginItem, model: vpn, ssh: ssh)
         }
     }
+}
 
-    /// Hiç VPN ve sunucu yok, gösterilecek sorun da yok.
-    private var isFirstRun: Bool {
-        vpn.entries.isEmpty && ssh.entries.isEmpty && ssh.loadError == nil && ssh.sessionError == nil
-            && vpn.notice == nil && vpn.displayStatus.state == .off
+/// Formlar, sunucu ayrıntısı ve ayarlar açıkken kaçırılmasın diye başlığın altında beliren ince şerit: bekleyen VPN geçiş
+/// sorusu ("Değiştir" / "Vazgeç") ya da işlem bildirimi ("Gizle"). Formu değiştirmez, odağı almaz.
+struct PanelNoticeStrip: View {
+    @ObservedObject var vpn: VPNModel
+
+    struct Message: Equatable {
+        var text: String
+        var isSwitch: Bool
     }
 
-    @ViewBuilder
-    private var emptyContent: some View {
-        if isFirstRun {
-            VStack {
-                Spacer(minLength: 0)
-                FirstRunView(actions: navigator.actions)
-                    .padding(Space.xl)
-                Spacer(minLength: 0)
+    /// Gösterilecek şerit metni; söylenecek bir şey yoksa nil.
+    static func message(_ vpn: VPNModel) -> Message? {
+        if let pending = vpn.pendingSwitch, let target = vpn.entry(pending) {
+            let current = vpn.entry(vpn.status.profileID)?.profile.name ?? "Açık VPN"
+            return Message(text: "\(current) açık. Onu kapatıp “\(target.profile.name)” açılsın mı?", isSwitch: true)
+        }
+        if let notice = vpn.notice {
+            // Yardımcıya ulaşılamadı hem durumda hem uyarıda gelirse kart zaten anlatır.
+            if notice.isHelperUnavailable, case .failed(.helperMissing) = vpn.status.state { return nil }
+            return Message(text: notice.message, isSwitch: false)
+        }
+        return nil
+    }
+
+    var body: some View {
+        if let message = Self.message(vpn) {
+            HStack(spacing: Space.s) {
+                Image(systemName: message.isSwitch ? "arrow.left.arrow.right" : "exclamationmark.circle")
+                    .foregroundStyle(Color.toneWarning)
+                    .accessibilityHidden(true)
+                Text(message.text)
+                    .font(.caption12)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: Space.s)
+                if message.isSwitch {
+                    Button("Vazgeç") { vpn.cancelSwitch() }.buttonStyle(.ghostAction)
+                    Button("Değiştir") { vpn.confirmSwitch() }.buttonStyle(.ghostAction)
+                } else {
+                    Button("Gizle") { vpn.notice = nil }.buttonStyle(.ghostAction)
+                }
             }
-        } else {
-            // Profil yok ama bildirim (ör. yardımcıya ulaşılamadı) var: kart anlatır ve eylemini sunar.
-            ScrollView {
-                StatusCard(model: vpn, actions: navigator.actions)
-                    .padding(Space.xl)
-            }
+            .padding(.horizontal, Space.l)
+            .padding(.vertical, Space.xs + 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.toneWarning.opacity(0.12))
+            .overlay(alignment: .bottom) { RowDivider(inset: 0) }
+            .accessibilityElement(children: .contain)
         }
     }
 }

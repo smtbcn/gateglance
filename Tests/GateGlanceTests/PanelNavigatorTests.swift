@@ -46,15 +46,25 @@ final class PanelNavigatorTests: XCTestCase {
 
     // MARK: Açılış
 
-    func testOpensOnFirstVPNAndFallsBackToServer() async {
-        let withVPN = await makeFixture()
-        XCTAssertEqual(withVPN.navigator.route, .vpn(withVPN.vpn.cardEntry?.id ?? UUID()))
+    func testOpensOnHomeWhateverIsLoaded() async {
+        for (vpnCount, serverCount) in [(2, 3), (0, 3), (2, 0), (0, 0)] {
+            let f = await makeFixture(vpnCount: vpnCount, serverCount: serverCount)
+            XCTAssertEqual(f.navigator.route, .home, "vpn=\(vpnCount) sunucu=\(serverCount)")
+            XCTAssertEqual(f.navigator.firstRoute, .home)
+            XCTAssertTrue(f.navigator.highlightsHome)
+            XCTAssertNil(f.navigator.highlightedVPN)
+            XCTAssertNil(f.navigator.highlightedServer)
+            XCTAssertEqual(f.navigator.title, "Ana sayfa")
+        }
+    }
 
-        let onlyServers = await makeFixture(vpnCount: 0)
-        XCTAssertEqual(onlyServers.navigator.route, .server(onlyServers.ssh.entries[0].id))
-
-        let empty = await makeFixture(vpnCount: 0, serverCount: 0)
-        XCTAssertEqual(empty.navigator.route, .empty)
+    func testHomeRowSelectionAndBackToHome() async {
+        let f = await makeFixture()
+        f.navigator.select(.server(f.servers[0].id))
+        XCTAssertFalse(f.navigator.highlightsHome)
+        f.navigator.select(.home)
+        XCTAssertEqual(f.navigator.route, .home)
+        XCTAssertTrue(f.navigator.highlightsHome)
     }
 
     func testRowSelectionShowsDetailAndHighlight() async {
@@ -185,17 +195,20 @@ final class PanelNavigatorTests: XCTestCase {
         XCTAssertEqual(f.navigator.route, .profileEditor)
     }
 
-    func testAnswerPressedFromSwitchDoesNotSplitDirtyForm() async {
+    func testSwitchPressDoesNotChangeRoute() async {
+        // Soldaki anahtar yalnız `vpn.setOn` çağırır; ekranı değiştirmez (form açıkken de, ayrıntı açıkken de).
         let f = await makeFixture()
+        f.vpn.setOn(true, for: f.profiles[1].id)
+        XCTAssertEqual(f.navigator.route, .home)
+        f.navigator.select(.server(f.servers[0].id))
+        f.vpn.setOn(true, for: f.profiles[0].id)
+        XCTAssertEqual(f.navigator.route, .server(f.servers[0].id))
         f.navigator.showProfileEditor(for: nil)
         f.navigator.profileEditor?.draft.name = "Yarım"
-        f.navigator.selectIfNoUnsavedForm(.vpn(f.profiles[1].id))
-        XCTAssertNil(f.navigator.question, "anahtar basışı soru açmaz")
+        f.vpn.setOn(true, for: f.profiles[1].id)
+        XCTAssertNil(f.navigator.question)
         XCTAssertEqual(f.navigator.route, .profileEditor)
-
-        f.navigator.profileEditor?.draft.name = ""
-        f.navigator.selectIfNoUnsavedForm(.vpn(f.profiles[1].id))
-        XCTAssertEqual(f.navigator.route, .vpn(f.profiles[1].id))
+        f.vpn.disconnect()
     }
 
     func testRowSelectionIgnoredWhileQuestionOpen() async {
@@ -219,7 +232,7 @@ final class PanelNavigatorTests: XCTestCase {
         XCTAssertEqual(f.navigator.route, .serverEditor)
         XCTAssertEqual(f.navigator.serverEditor?.step, .choose)
         f.navigator.back()
-        XCTAssertTrue(f.navigator.route.isDetail, "seçim adımında Geri ekrandan çıkar")
+        XCTAssertEqual(f.navigator.route, .home, "seçim adımında Geri ekrandan çıkar")
     }
 
     func testBackFromFingerprintStepCancelsScanOnly() async {
@@ -341,7 +354,7 @@ final class PanelNavigatorTests: XCTestCase {
         await f.navigator.confirmQuestion()
         XCTAssertNil(f.navigator.question)
         XCTAssertNil(f.vpn.entry(f.profiles[1].id))
-        XCTAssertEqual(f.navigator.route, .vpn(f.profiles[0].id))
+        XCTAssertEqual(f.navigator.route, .home, "silinen kayıttan sonra yedek hedef ana sayfa")
     }
 
     func testDeleteCancelKeepsItem() async {
@@ -351,15 +364,17 @@ final class PanelNavigatorTests: XCTestCase {
         XCTAssertNotNil(f.ssh.entry(f.servers[0].id))
     }
 
-    func testDeletingLastServerAndVPNEndsOnEmptyScreen() async {
+    func testDeletingLastServerAndVPNEndsOnHome() async {
         let f = await makeFixture(vpnCount: 1, serverCount: 1)
         f.navigator.select(.server(f.servers[0].id))
         f.navigator.askDeleteServer(f.servers[0].id)
         await f.navigator.confirmQuestion()
-        XCTAssertEqual(f.navigator.route, .vpn(f.profiles[0].id), "sunucu bitince kalan VPN açılır")
+        XCTAssertEqual(f.navigator.route, .home)
+        f.navigator.select(.vpn(f.profiles[0].id))
         f.navigator.askDeleteProfile(f.profiles[0].id)
         await f.navigator.confirmQuestion()
-        XCTAssertEqual(f.navigator.route, .empty)
+        XCTAssertEqual(f.navigator.route, .home)
+        XCTAssertTrue(f.vpn.entries.isEmpty && f.ssh.entries.isEmpty)
     }
 
     func testDeleteFromFormGoesToFirstRemaining() async {
@@ -370,7 +385,7 @@ final class PanelNavigatorTests: XCTestCase {
         await f.navigator.confirmQuestion()
         XCTAssertNil(f.ssh.entry(f.servers[0].id))
         XCTAssertNil(f.navigator.serverEditor)
-        XCTAssertEqual(f.navigator.route, .vpn(f.vpn.cardEntry?.id ?? UUID()))
+        XCTAssertEqual(f.navigator.route, .home)
     }
 
     func testQuestionErrorKeepsCardOpenAndShowsText() async {
@@ -394,12 +409,12 @@ final class PanelNavigatorTests: XCTestCase {
         f.navigator.select(.server(f.servers[2].id))
         try? await f.ssh.delete(f.servers[2].id)
         f.navigator.reconcile()
-        XCTAssertEqual(f.navigator.route, .vpn(f.vpn.cardEntry?.id ?? UUID()))
+        XCTAssertEqual(f.navigator.route, .home)
 
         f.navigator.select(.vpn(f.profiles[1].id))
         try? await f.vpn.delete(f.profiles[1].id)
         f.navigator.reconcile()
-        XCTAssertEqual(f.navigator.route, .vpn(f.profiles[0].id))
+        XCTAssertEqual(f.navigator.route, .home)
     }
 
     func testVanishedItemDoesNotTearDownOpenForm() async {
@@ -411,10 +426,10 @@ final class PanelNavigatorTests: XCTestCase {
         f.navigator.reconcile()
         XCTAssertEqual(f.navigator.route, .profileEditor)
         XCTAssertEqual(f.navigator.profileEditor?.draft.name, "Yarım")
-        // Formdan çıkınca silinen öğeye değil, kalan ilk öğeye dönülür.
+        // Formdan çıkınca silinen öğeye değil, ana sayfaya dönülür.
         f.navigator.profileEditor?.draft.name = ""
         f.navigator.back()
-        XCTAssertEqual(f.navigator.route, .vpn(f.vpn.cardEntry?.id ?? UUID()))
+        XCTAssertEqual(f.navigator.route, .home)
     }
 
     // MARK: Sunucu anahtarı değişimi
@@ -451,15 +466,64 @@ final class PanelNavigatorTests: XCTestCase {
         f.navigator.serverEditor?.cancelScan()
     }
 
-    // MARK: Son ekran
+    // MARK: Açılış ekranı
 
-    func testLastScreenSurvivesCloseAndReopen() async {
+    func testReopeningStartsOnHome() async {
         let f = await makeFixture()
         f.navigator.select(.server(f.servers[1].id))
         f.navigator.requestClose()
         XCTAssertEqual(f.closed.value, 1)
         f.navigator.panelDidClose()
-        XCTAssertEqual(f.navigator.route, .server(f.servers[1].id))
+        f.navigator.panelWillOpen()
+        XCTAssertEqual(f.navigator.route, .home)
+
+        f.navigator.showSettings()
+        f.navigator.panelDidClose()
+        f.navigator.panelWillOpen()
+        XCTAssertEqual(f.navigator.route, .home)
+    }
+
+    func testReopeningKeepsUnsavedForm() async {
+        let f = await makeFixture()
+        f.navigator.showProfileEditor(for: nil)
+        f.navigator.profileEditor?.draft.name = "Yarım"
+        let model = f.navigator.profileEditor
+        f.navigator.panelDidClose()
+        f.navigator.panelWillOpen()
+        XCTAssertEqual(f.navigator.route, .profileEditor)
+        XCTAssertTrue(f.navigator.profileEditor === model)
+        XCTAssertEqual(f.navigator.profileEditor?.draft.name, "Yarım")
+    }
+
+    func testReopeningKeepsResultStepAndOpenQuestion() async {
+        let f = await makeFixture()
+        f.navigator.showServerEditor(for: f.servers[0].id)
+        f.navigator.serverEditor?.step = .result
+        f.navigator.panelDidClose()
+        f.navigator.panelWillOpen()
+        XCTAssertEqual(f.navigator.route, .serverEditor, "sonuç adımında kalır")
+        f.navigator.serverEditor?.step = .form
+        f.navigator.back()
+        XCTAssertEqual(f.navigator.route, .server(f.servers[0].id), "var olan sunucunun formundan Geri o sunucunun ayrıntısına döner")
+
+        f.navigator.select(.vpn(f.profiles[0].id))
+        f.navigator.askDeleteProfile(f.profiles[0].id)
+        f.navigator.panelWillOpen()
+        XCTAssertNotNil(f.navigator.question)
+        XCTAssertEqual(f.navigator.route, .vpn(f.profiles[0].id), "açık soru varken ekran değişmez")
+    }
+
+    func testReopeningAfterDiscardedCloseGoesHome() async {
+        // "Kaydetmeden kapat": form kayıttan taze kurulur ama temizdir; yeniden açılışta ana sayfadan başlanır.
+        let f = await makeFixture()
+        f.navigator.showProfileEditor(for: nil)
+        f.navigator.profileEditor?.draft.name = "Yarım"
+        f.navigator.requestClose()
+        await f.navigator.confirmQuestion()
+        f.navigator.panelDidClose()
+        f.navigator.panelWillOpen()
+        XCTAssertEqual(f.navigator.route, .home)
+        XCTAssertNil(f.navigator.profileEditor)
     }
 
     func testResultStepKeepsTryResultsAfterClose() async {

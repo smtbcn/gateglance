@@ -87,11 +87,18 @@ public enum SystemInterfaces {
     }
 }
 
-/// Deneme kipi için sahte, geçen süreyle artan sayaçlar.
+/// Deneme kipi için sahte, geçen süreyle artan sayaçlar. Hız dalgalıdır ki grafik canlı görünsün; sayaç tünel
+/// açılmadan `lead` saniye önceden sayıyormuş gibi tanımlıdır, böylece açılışta geçmiş de doldurulabilir.
 public enum SimulatedTraffic {
+    /// Tünel açılmadan önceki varsayımsal süre (saniye).
+    public static let lead: TimeInterval = 120
+
     public static func reading(since: Date, now: Date) -> TrafficReading {
-        let seconds = UInt64(max(0, now.timeIntervalSince(since)))
-        return TrafficReading(received: seconds * 94_000 + 1_310_000, sent: seconds * 21_500 + 240_000)
+        let u = max(-lead, now.timeIntervalSince(since)) + lead
+        // Hızın çözümlü integrali (hız her zaman > 0 olduğundan sayaç hiç geri gitmez).
+        let down = 1_100_000 * (u + 0.55 * 6 * (1 - cos(u / 6)) + 0.2 * 1.7 * (cos(1) - cos(u / 1.7 + 1)))
+        let up = 140_000 * (u + 0.7 * 4.5 * (cos(2) - cos(u / 4.5 + 2)) + 0.15 * 1.3 * (1 - cos(u / 1.3)))
+        return TrafficReading(received: UInt64(down) + 1_310_000, sent: UInt64(up) + 240_000)
     }
 }
 

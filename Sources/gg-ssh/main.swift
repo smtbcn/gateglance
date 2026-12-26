@@ -5,7 +5,9 @@
 //                              dosyası yazıldı (ssh onu `Include` eder). Çıkış 1: ad bilinmiyor ya da uygulama yok;
 //                              ssh her zamanki gibi davranır.
 //   gg-ssh kapali <ad> <neden> Üretilen ayardaki `ProxyCommand`. Kısa Türkçe ileti yazar ve hata ile çıkar; ssh
-//                              hiçbir yere bağlanmaz, kullanıcının anahtarlarıyla yedek girişe düşmez.
+//                              hiçbir yere bağlanmaz, kullanıcının anahtarlarıyla yedek girişe düşmez. İletiden sonra
+//                              uygulamaya en iyi çabayla `engellendi <ad>` der (yalnız hareket kaydı; en çok 200 ms,
+//                              uygulama yoksa sessiz). Çıkış kodu ve ileti bundan etkilenmez.
 //   askpass kipi               Yalnız uygulamanın başlattığı ana `ssh` çağırır (`SSH_ASKPASS`). Ortamda
 //                              `GG_ASKPASS_NONCE` vardır; istem argv[1]'dedir. Sır yalnız stdout borusuna yazılır.
 //
@@ -206,7 +208,25 @@ func closedMessage(name: [UInt8], reason: [UInt8]) -> String {
 
 func closed(name: [UInt8], reason: [UInt8]) -> Int32 {
     printError(closedMessage(name: name, reason: reason))
+    // Yalnız bilerek durdurulan girişler "engellendi" sayılır; ulaşılamayan ya da düşen bağlantı engel değildir.
+    if ["erisim", "anahtar", "onay"].contains(String(decoding: reason, as: UTF8.self)) { notifyBlocked(name) }
     return exitNo
+}
+
+/// Uygulamaya "bu ad için giriş engellendi" der (yalnız hareket kaydı için). En iyi çaba: uygulama yoksa, eskiyse ya da
+/// bir hata olursa sessizce vazgeçilir; toplam bekleme en çok 200 ms. Çıkış kodu ve ileti bundan etkilenmez, hiçbir
+/// erişim kararı bu yanıta bağlı değildir.
+let blockedNoticeBudgetMs: UInt64 = 200
+
+func notifyBlocked(_ name: [UInt8]) {
+    guard isAlias(name) else { return }
+    let start = monotonicMilliseconds()
+    guard let fd = connectToApp(timeoutMs: 100) else { return }
+    defer { close(fd) }
+    guard writeAll(fd, Array("engellendi ".utf8) + name + [0x0A]) else { return }
+    let spent = monotonicMilliseconds() - start
+    guard spent < blockedNoticeBudgetMs else { return }
+    _ = readLine(fd, timeoutMs: Int(blockedNoticeBudgetMs - spent))
 }
 
 /// ssh'ın şifre istemi için sırrı uygulamadan ister ve yalnız stdout borusuna yazar.

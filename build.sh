@@ -11,7 +11,7 @@ BUNDLE_ID="com.smtbcn.gateglance"
 VERSION="0.1.0"
 # Artan derleme numarası (CFBundleVersion); her sürümde artırılır. Yardımcı bağlanan uygulamayı imza özetine (cdhash)
 # sabitler; numara yalnız yeni sürüm kaydedilirken eskiye dönüşü engellemek için karşılaştırılır.
-BUILD=5
+BUILD=6
 HELPER_NAME="gateglance-helper"
 HELPER_ID="com.smtbcn.gateglance.helper"
 GGSSH_NAME="gg-ssh"

@@ -1,32 +1,69 @@
 import GateGlanceCore
 import SwiftUI
 
-/// Panelin üstündeki durum kartı. Zemin duruma göre dolu renktir (bağlı yeşil, bağlanıyor mavi, kapalı lacivert-gri,
-/// hata kırmızı, dışarıdan açık kehribar); durum bir bakışta, uzaktan okunur. Solda 48 pt simge, ortada büyük başlık ve
-/// profil adı + "Düzenle", sağda büyük güç anahtarı. Bağlıyken süre ve sayaçlar, sorun varsa tek cümle ve düğmeler.
+/// Durum kartı (VPN ayrıntısında tam, ana sayfada `compact`). Zemin duruma göre dolu renktir (bağlı yeşil, bağlanıyor
+/// mavi, kapalı lacivert-gri, hata kırmızı, dışarıdan açık kehribar); durum bir bakışta, uzaktan okunur. Solda 48 pt
+/// simge, ortada büyük başlık ve profil adı. Bağlıyken süre ve sayaçlar, sorun varsa tek cümle ve düğmeler. Açma
+/// anahtarı kartta yoktur: tek anahtar soldaki listededir. Hata eylemleri (şifreyi güncelle, sertifikaya güven,
+/// zorla kapat, geçiş onayı, yeniden dene, sürümü onayla) kartta kalır.
+///
+/// `subject`: kartın anlattığı profil; nil ise kartın gösterdiği profil (`cardEntry`). Başka bir profil açıksa
+/// `subject` kapalı görünür. `compact`: başlık ve sayaçlar yok; yalnız söylenecek bir şey varsa (açıklama, uyarı,
+/// onay, bildirim) görünür, yoksa hiçbir şey çizmez.
 struct StatusCard: View {
     @ObservedObject var model: VPNModel
     var actions: PanelActions
+    var subject: UUID?
+    var compact = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var entry: ProfileEntry? { model.cardEntry }
-    /// Gösterilen durum: yoldaki istek de sayılır (tek tıkta hemen "Bağlanıyor…").
-    private var status: TunnelStatus { model.displayStatus }
-    private var text: CardText { model.cardText }
+    private var entry: ProfileEntry? { model.entry(subject) ?? model.cardEntry }
+    /// Gösterilen durum: yoldaki istek de sayılır (tek tıkta hemen "Bağlanıyor…"). Başka bir profil açıkken (dışarıdan
+    /// açık VPN dışında) seçili profil kapalıdır.
+    private var status: TunnelStatus {
+        let shown = model.displayStatus
+        guard let entry, shown.state != .external, let owner = shown.profileID, owner != entry.id else { return shown }
+        return TunnelStatus(state: .off)
+    }
+    private var isOwner: Bool { status == model.displayStatus }
+    private var text: CardText {
+        isOwner ? model.cardText : CardPresentation.text(
+            status: status, noResponse: false, hasProfiles: !model.entries.isEmpty, hasPassword: entry?.hasPassword ?? false,
+            helperInstalled: model.isHelperInstalled
+        )
+    }
     private var colors: CardColors { tone.card }
 
+    /// Kompakt kartta söylenecek bir şey var mı.
+    private var hasContent: Bool {
+        model.alongsideWarning != nil || text.detail != nil
+            || (model.pendingSwitch.flatMap { model.entry($0) } != nil) || shownNotice != nil
+    }
+
+    /// Yardımcıya ulaşılamadı hem durumda hem uyarıda gelirse kart yalnız bir kez anlatır.
+    private var shownNotice: CardNotice? {
+        guard let notice = model.notice, !(notice.isHelperUnavailable && isHelperMissing) else { return nil }
+        return notice
+    }
+
+    @ViewBuilder
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
-            if case .on(let since) = status.state { stats(since: since) }
-            if let warning = model.alongsideWarning { CardAlertRow(text: warning).padding(.top, Space.m) }
+        if !compact || hasContent { card }
+    }
+
+    private var card: some View {
+        VStack(alignment: .leading, spacing: compact ? Space.m : 0) {
+            if !compact {
+                header
+                if case .on(let since) = status.state { stats(since: since) }
+            }
+            if let warning = model.alongsideWarning { CardAlertRow(text: warning).padding(.top, compact ? 0 : Space.m) }
             if text.detail != nil { section { detailBlock } }
             if let pending = model.pendingSwitch, let target = model.entry(pending) { section { switchBlock(target: target) } }
-            // Yardımcıya ulaşılamadı hem durumda hem uyarıda gelirse kart yalnız bir kez anlatır.
-            if let notice = model.notice, !(notice.isHelperUnavailable && isHelperMissing) { section { noticeBlock(notice) } }
+            if let notice = shownNotice { section { noticeBlock(notice) } }
         }
-        .padding(Space.l)
+        .padding(compact ? Space.m : Space.l)
         .frame(maxWidth: .infinity, alignment: .leading)
         .foregroundStyle(colors.text)
         .tint(colors.text)
@@ -41,16 +78,7 @@ struct StatusCard: View {
 
     // MARK: Ton
 
-    private var tone: StatusTone {
-        switch status.state {
-        case .off: return .neutral
-        case .connecting: return .progress
-        case .disconnecting: return status.closeStuck ? .warning : .progress
-        case .on: return model.noResponse ? .warning : .good
-        case .dropped, .failed: return .danger
-        case .external: return .warning
-        }
-    }
+    private var tone: StatusTone { model.cardTone(for: status, noResponse: isOwner && model.noResponse) }
 
     private var symbol: String {
         if status.state.isOn, model.noResponse { return "exclamationmark.shield.fill" }
@@ -68,20 +96,6 @@ struct StatusCard: View {
         return false
     }
 
-    /// Kapanırken anahtar hemen kapalı görünür (tık işlendi); başlık "Kapanıyor…" der.
-    private var isOn: Bool {
-        switch status.state {
-        case .connecting, .on: return true
-        default: return false
-        }
-    }
-
-    private var switchDisabled: Bool {
-        guard let entry else { return true }
-        if model.status.state == .disconnecting { return true }
-        return !entry.hasPassword && status.state == .off
-    }
-
     // MARK: Üst satır
 
     private var header: some View {
@@ -97,16 +111,6 @@ struct StatusCard: View {
                 subtitle
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let entry, status.state != .external {
-                PowerSwitch(
-                    label: "\(entry.profile.name) bağlantısı", isOn: isOn, size: .large, style: .onCard(colors)
-                ) { model.setOn($0, for: entry.id) }
-                .disabled(switchDisabled)
-                .automationFrame(AutomationFrames.cardSwitch, value: isOn ? "açık" : "kapalı")
-                // Büyük tıklama alanı kart kenar boşluğuna taşar; görünen iz içerikle hizalı kalır.
-                .padding(.trailing, -8)
-                .padding(.vertical, -10)
-            }
         }
     }
 
@@ -133,21 +137,11 @@ struct StatusCard: View {
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(colors.secondary)
         } else if let entry {
-            HStack(spacing: Space.s) {
-                Text(entry.profile.name)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(colors.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Button { actions.editProfile(entry.id) } label: {
-                    Label("Düzenle", systemImage: "pencil")
-                }
-                .buttonStyle(CardChipStyle(colors: colors))
-                .fixedSize()
-                .layoutPriority(1)
-                .help("Profili düzenle")
-                .accessibilityLabel("\(entry.profile.name) profilini düzenle")
-            }
+            Text(entry.profile.name)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(colors.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
     }
 
@@ -208,12 +202,17 @@ struct StatusCard: View {
             .accessibilityHidden(true)
     }
 
-    /// Kartın altına ince çizgiyle ayrılmış bölüm ekler.
+    /// Kartın altına ince çizgiyle ayrılmış bölüm ekler (kompakt kartta çizgisiz).
+    @ViewBuilder
     private func section<C: View>(@ViewBuilder _ content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            divider.padding(.top, Space.m)
+        if compact {
             VStack(alignment: .leading, spacing: 10) { content() }
-                .padding(.top, Space.m)
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                divider.padding(.top, Space.m)
+                VStack(alignment: .leading, spacing: 10) { content() }
+                    .padding(.top, Space.m)
+            }
         }
     }
 
@@ -400,7 +399,7 @@ struct StatusCard: View {
     // MARK: Geçiş onayı ve işlem uyarısı
 
     private func switchBlock(target: ProfileEntry) -> some View {
-        let current = entry?.profile.name ?? "Açık VPN"
+        let current = model.entry(model.status.profileID)?.profile.name ?? "Açık VPN"
         return VStack(alignment: .leading, spacing: 10) {
             sentence("\(current) açık. Onu kapatıp “\(target.profile.name)” açılsın mı?")
             HStack {
@@ -447,33 +446,16 @@ struct CardAlertRow: View {
     }
 }
 
-/// Kart üstündeki küçük yazılı düğme ("Düzenle"): yarı saydam kapsül, kart yazı renginde.
-struct CardChipStyle: ButtonStyle {
-    let colors: CardColors
-
-    func makeBody(configuration: Configuration) -> some View {
-        CardChipBody(configuration: configuration, colors: colors)
-    }
-
-    private struct CardChipBody: View {
-        let configuration: ButtonStyleConfiguration
-        let colors: CardColors
-        @State private var hovering = false
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-        var body: some View {
-            configuration.label
-                .font(.system(size: 12, weight: .semibold))
-                .labelStyle(.titleAndIcon)
-                .foregroundStyle(colors.text)
-                .padding(.horizontal, 8)
-                .frame(height: 22)
-                .background(Capsule().fill(colors.text.opacity(configuration.isPressed ? 0.3 : (hovering ? 0.24 : 0.16))))
-                .contentShape(Capsule())
-                .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
-                .onHover { hovering = $0 }
-                .animation(reduceMotion ? nil : Motion.press, value: hovering)
-                .keyboardFocusTone(cornerRadius: 11, tone: colors.focusTone)
+extension VPNModel {
+    /// Durumun görsel tonu (kart zemini ve ana sayfadaki nokta). `noResponse`: tünel açık ama denetim adresi yanıt vermiyor.
+    func cardTone(for status: TunnelStatus, noResponse: Bool) -> StatusTone {
+        switch status.state {
+        case .off: return .neutral
+        case .connecting: return .progress
+        case .disconnecting: return status.closeStuck ? .warning : .progress
+        case .on: return noResponse ? .warning : .good
+        case .dropped, .failed: return .danger
+        case .external: return .warning
         }
     }
 }

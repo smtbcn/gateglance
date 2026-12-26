@@ -33,7 +33,7 @@ final class GGSSHBinaryTests: XCTestCase {
     private func startServer(limits: GGSocketServer.Limits = .init(), prepared: Counter, asked: Counter,
                              secret: String? = nil) throws -> GGSocketServer {
         let server = GGSocketServer(path: socketPath, limits: limits, handlers: GGSocketHandlers(
-            prepare: { alias, wait in
+            prepare: { _, alias, wait in
                 prepared.add(alias)
                 switch alias {
                 case "sunucu1": return true
@@ -180,7 +180,7 @@ final class GGSSHBinaryTests: XCTestCase {
         let info = try XCTUnwrap(PrivateFiles.lstatInfo(socketPath))
         XCTAssertEqual(info.st_mode & 0o777, 0o600)
         XCTAssertThrowsError(try GGSocketServer(path: socketPath, handlers: GGSocketHandlers(
-            prepare: { _, _ in true }, askpass: { _, _, _ in nil })).start()) { error in
+            prepare: { _, _, _ in true }, askpass: { _, _, _ in nil })).start()) { error in
             XCTAssertEqual(error as? GGSocketServer.StartError, .alreadyRunning, "ikinci uygulama örneği soketi devralamaz")
         }
 
@@ -212,7 +212,7 @@ final class GGSSHBinaryTests: XCTestCase {
         // Yolda soket olmayan dosya varsa başlamaz.
         FileManager.default.createFile(atPath: socketPath, contents: Data())
         XCTAssertThrowsError(try GGSocketServer(path: socketPath, handlers: GGSocketHandlers(
-            prepare: { _, _ in true }, askpass: { _, _, _ in nil })).start())
+            prepare: { _, _, _ in true }, askpass: { _, _, _ in nil })).start())
     }
 
     /// Aynı anda başlayan araçlar (ör. 40 paralel git/rsync) ana bağlantı açılırken hep birlikte bekler: okuma yuvası

@@ -31,7 +31,7 @@ public enum CardPresentation {
                 : TunnelFailure.helperMissing.cardText
         }
         guard hasProfiles else {
-            return CardText(title: "VPN profili yok", detail: "Bir profil ekleyin; sonra buradaki anahtarla bağlanırsınız.")
+            return CardText(title: "VPN profili yok", detail: "Bir profil ekleyin; sonra soldaki anahtarla bağlanırsınız.")
         }
         switch status.state {
         case .off:

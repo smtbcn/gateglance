@@ -14,6 +14,16 @@ enum SnapshotMode {
     static let sampleSince = sampleNow.addingTimeInterval(-(83 * 60 + 20))
     static let sampleTraffic = TrafficReading(received: 139_217_728, sent: 14_900_000)
 
+    /// Son bir dakikanın örnek hız geçmişi (deneme kipinin sahte sayacından).
+    static var sampleHistory: TrafficHistory {
+        var history = TrafficHistory()
+        for ago in stride(from: TrafficHistory.window, through: 0, by: -2) {
+            let time = sampleNow.addingTimeInterval(-ago)
+            history.add(SimulatedTraffic.reading(since: sampleSince, now: time), at: time)
+        }
+        return history
+    }
+
     /// Görüntü üretimindeki beklenti ihlalleri; doluysa süreç hata koduyla biter.
     static var failures: [String] = []
 
@@ -119,14 +129,18 @@ enum SnapshotMode {
                 let model = VPNModel(
                     service: item.simulated ? service : RealStub(), entries: item.entries,
                     status: item.status(item.entries.first?.id), noResponse: item.noResponse,
-                    traffic: item.traffic, now: sampleNow
+                    traffic: item.traffic,
+                    trafficHistory: item.traffic == nil ? TrafficHistory() : sampleHistory,
+                    trafficUnreadable: item.traffic == nil && item.status(item.entries.first?.id).state.isOn,
+                    now: sampleNow
                 )
                 model.notice = item.notice
                 model.alongsideWarning = item.alongside
                 model.pendingTrust = item.pendingTrust
                 model.pendingForceClose = item.pendingForceClose
                 if let index = item.pendingSwitchIndex { model.pendingSwitch = item.entries[index].id }
-                let ssh = sshModel(item.servers ?? PreviewSSHSamples.entries(), simulated: item.simulated)
+                let servers = item.servers ?? PreviewSSHSamples.entries()
+                let ssh = sshModel(servers, simulated: item.simulated, usage: PreviewHome.usage(for: servers))
                 write(
                     SnapshotMode.panelView(vpn: model, ssh: ssh).background(background),
                     appearance: appearance,

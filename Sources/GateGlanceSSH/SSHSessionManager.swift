@@ -104,6 +104,14 @@ public actor SSHSessionManager: SSHSessionService {
     /// Sürmekte olan açılışların numarası; `close(id:)` numarayı iptal kümesine koyar.
     private var openingGenerations: [UUID: Int] = [:]
     private var cancelledGenerations: Set<Int> = []
+    private var eventObservers: [UUID: AsyncStream<ActivityEvent>.Continuation] = [:]
+    /// Girişi doğrulanmış (soketi ana bağlantıya bağlı görülmüş) ssh süreçleri; yalnız ana sayfadaki bilgi içindir.
+    private var enteredSessions: [EnteredSession] = []
+    /// İzlenen (henüz bağlı görülmemiş ya da bağlı) ssh süreçleri: aynı süreç iki kez izlenmez.
+    private var watchedSessions: Set<ProcessKey> = []
+    private var activeWatchers = 0
+    /// ssh sürecini başlatan programın adını bulur. Testler yavaş ya da başarısız bir çözücü takabilir.
+    private var programResolver: @Sendable (SSHProcessIdentity) async -> String? = { ssh in ProgramProbe.programName(for: ssh) }
     /// Testler için: ajan soketi hazır olunca, ssh başlamadan önce çağrılır.
     private var agentReadyHook: (@Sendable (String) async -> Void)?
 
@@ -115,6 +123,34 @@ public actor SSHSessionManager: SSHSessionService {
     private(set) var prepareRequests = 0
     private(set) var askpassAnswers = 0
     private(set) var askpassRefusals = 0
+
+    /// pid + başlangıç zamanı: süreç kimliği (yol olmadan).
+    struct ProcessKey: Hashable, Sendable {
+        let pid: Int32
+        let startSeconds: Int64
+        let startMicroseconds: Int64
+
+        init(_ identity: SSHProcessIdentity) {
+            pid = identity.pid
+            startSeconds = identity.startSeconds
+            startMicroseconds = identity.startMicroseconds
+        }
+    }
+
+    struct EnteredSession {
+        let serverID: UUID
+        let identity: SSHProcessIdentity
+        let program: String?
+    }
+
+    /// Bir `hazirla` isteğinden sonra ssh'ın kontrol soketine bağlanmasını en çok bu kadar bekler: ilk saniye 20 ms,
+    /// sonrası 100 ms aralıkla.
+    static let watchFastPhase: Duration = .seconds(1)
+    static let watchTotal: Duration = .seconds(10)
+    static let maxWatchers = 32
+    /// `engellendi` yanıtından önce program adı için beklenen en çok süre: gg-ssh çıkınca ssh de çıkar, süreç ağacı kaybolur.
+    static let blockedNameBudget: Duration = .milliseconds(150)
+    static let unknownProgram = ServerUsage.unknownProgram
 
     struct Master {
         let process: ChildProcess
@@ -176,8 +212,16 @@ public actor SSHSessionManager: SSHSessionService {
             throw SSHSessionError.insecureDirectory
         }
         let server = GGSocketServer(path: layout.socketPath, handlers: GGSocketHandlers(
-            prepare: { [weak self] alias, wait in await self?.prepare(alias: alias, wait: wait) ?? false },
-            askpass: { [weak self] peer, nonce, prompt in await self?.answerAskpass(peer: peer, nonce: nonce, prompt: prompt) }
+            prepare: { [weak self] peer, alias, wait in
+                // Yalnız birkaç engelsiz proc_pidinfo çağrısı: ssh'ın kimliği. Bulunamazsa giriş olduğu gibi sürer.
+                let ssh = ProgramProbe.findSSH(startingAt: peer.pid)
+                return await self?.prepare(alias: alias, ssh: ssh, wait: wait) ?? false
+            },
+            askpass: { [weak self] peer, nonce, prompt in await self?.answerAskpass(peer: peer, nonce: nonce, prompt: prompt) },
+            blocked: { [weak self] peer, alias in
+                let ssh = ProgramProbe.findSSH(startingAt: peer.pid)
+                await self?.recordBlocked(alias: alias, ssh: ssh)
+            }
         ))
         do {
             try server.start()
@@ -211,6 +255,7 @@ public actor SSHSessionManager: SSHSessionService {
         }
         masters.removeAll()
         children.removeAll()
+        enteredSessions.removeAll()
         cleanStaleFiles()
         for id in states.keys { states[id] = .closed }
         emit()
@@ -308,12 +353,12 @@ public actor SSHSessionManager: SSHSessionService {
     // MARK: hazirla
 
     /// gg-ssh `hazirla`. Ad kayıtlıysa ayar dosyasını yazar ve true döner; değilse false (ssh normal davranır).
-    func prepare(alias: String, wait: @escaping @Sendable () -> Void) async -> Bool {
+    func prepare(alias: String, ssh: SSHProcessIdentity? = nil, wait: @escaping @Sendable () -> Void) async -> Bool {
         prepareRequests += 1
         guard running, SSHConfigValues.isValidAlias(alias), let entry = entries.first(where: { $0.server.alias == alias }) else {
             return false
         }
-        if let immediate = immediateConfig(for: entry) { return writeRun(entry.server, immediate) }
+        if let immediate = immediateConfig(for: entry) { return granted(writeRun(entry.server, immediate), immediate, entry.server, ssh) }
         // Şifresiz, ana bağlantı yok: yer tutucu "kapalı" ayar yazılır, gg-ssh'e "bekle" denir. Yer tutucu yanıt
         // yazılana kadar silinmez; gg-ssh'in süresi dolsa da ssh onu okur ve kullanıcının ayarına düşmez.
         pendingPrepares[alias, default: 0] += 1
@@ -326,13 +371,19 @@ public actor SSHSessionManager: SSHSessionService {
             removeRunFile(alias: alias)
             return false
         }
-        if let immediate = immediateConfig(for: current) { return writeRun(current.server, immediate) }
+        if let immediate = immediateConfig(for: current) { return granted(writeRun(current.server, immediate), immediate, current.server, ssh) }
         switch result {
         case .failed(let failure):
             return writeRun(current.server, .closed(closedReasons[current.id] ?? SSHClosedReason(failure)))
         default:
             return writeRun(current.server, .closed(.notOpen))
         }
+    }
+
+    /// Şifresiz ayar yazıldıysa ssh'ın girişi izlenmeye başlanır (yanıt gittikten sonra); sonuç aynen döner.
+    private func granted(_ written: Bool, _ kind: SSHRunConfigKind, _ server: SSHServer, _ ssh: SSHProcessIdentity?) -> Bool {
+        if written, kind == .passwordless, let ssh { watch(ssh, server: server.id) }
+        return written
     }
 
     /// Beklemeden verilebilecek ayar; şifresiz sunucunun ana bağlantısı açılmalıysa nil.
@@ -654,6 +705,135 @@ public actor SSHSessionManager: SSHSessionService {
         setState(id, .closed)
     }
 
+    // MARK: Yerel oturum ölçümü ve hareket kaydı
+    //
+    // Hepsi bilgi içindir: hiçbir erişim, engel ya da durum kararında kullanılmaz. Program adı süreç yollarından çıkarılır
+    // ve taklit edilebilir. Şifreli sunucuda yerelden kanıtlanamayacağı için oturum sayısı ve giriş kaydı yoktur.
+
+    /// ssh sürecinin kontrol soketine gerçekten bağlanıp bağlanmadığını kısa süre izler. Bağlanırsa bir kez "girdi"
+    /// kaydı düşer. Süreç çıkarsa ya da süre dolarsa kayıt olmaz. İzleme aktörü bloklamaz: ayrı, düşük öncelikli görevdir.
+    private func watch(_ ssh: SSHProcessIdentity, server id: UUID) {
+        let key = ProcessKey(ssh)
+        guard !watchedSessions.contains(key), activeWatchers < Self.maxWatchers else { return }
+        watchedSessions.insert(key)
+        activeWatchers += 1
+        let controlPath = layout.controlPath(for: id)
+        let resolver = programResolver
+        Task.detached(priority: .utility) { [weak self] in
+            // Ad, bağlantı beklenirken ayrı bir görevde bulunur (yavaşsa bağlantı tespitini geciktirmez).
+            let name = Task.detached(priority: .utility) { await resolver(ssh) }
+            var connected = false
+            let clock = ContinuousClock()
+            let start = clock.now
+            while clock.now - start < SSHSessionManager.watchTotal {
+                guard let live = ProcessInfoReader.identity(of: ssh.pid), live.sameStart(as: ssh) else { break }
+                if let sockets = LocalSessionProbe.sockets(of: ssh), LocalSessionProbe.isConnected(sockets, controlPath: controlPath) {
+                    connected = true
+                    break
+                }
+                let fast = clock.now - start < SSHSessionManager.watchFastPhase
+                try? await Task.sleep(for: fast ? .milliseconds(20) : .milliseconds(100))
+            }
+            let program = connected ? await name.value : nil
+            if !connected { name.cancel() }
+            await self?.finishWatch(ssh, server: id, connected: connected, program: program)
+        }
+    }
+
+    private func finishWatch(_ ssh: SSHProcessIdentity, server id: UUID, connected: Bool, program: String?) {
+        activeWatchers -= 1
+        guard connected, running, entries.contains(where: { $0.id == id }) else {
+            watchedSessions.remove(ProcessKey(ssh))
+            return
+        }
+        enteredSessions.append(EnteredSession(serverID: id, identity: ssh, program: program))
+        // Panel kapalıyken ölçüm yoktur; liste uzun sürede şişmesin diye kapananlar arada atılır.
+        if enteredSessions.count > 64 { dropFinishedSessions() }
+        publish(ActivityEvent(subject: id, kind: .serverEntered, program: program, date: Date()))
+    }
+
+    /// `engellendi <ad>`: gg-ssh kapalı bir sunucu için ssh'ı durdurdu. Ad kayıtlıysa "giriş engellendi" kaydı düşer.
+    /// Süreç ağacı gg-ssh çıkınca kaybolacağı için program adı yanıttan önce, kısa bir sürede aranır; bulunamazsa adsız kaydedilir.
+    func recordBlocked(alias: String, ssh: SSHProcessIdentity?) async {
+        guard running, let entry = entries.first(where: { $0.server.alias == alias }) else { return }
+        var program: String?
+        if let ssh {
+            let resolver = programResolver
+            program = await withTaskGroup(of: String?.self) { group in
+                group.addTask { await resolver(ssh) }
+                group.addTask {
+                    try? await Task.sleep(for: Self.blockedNameBudget)
+                    return nil
+                }
+                let first = await group.next() ?? nil
+                group.cancelAll()
+                return first
+            }
+        }
+        publish(ActivityEvent(subject: entry.id, kind: .serverBlocked, program: program, date: Date()))
+    }
+
+    private func publish(_ event: ActivityEvent) {
+        for continuation in eventObservers.values { continuation.yield(event) }
+    }
+
+    public func activityEvents() async -> AsyncStream<ActivityEvent> {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream.makeStream(of: ActivityEvent.self, bufferingPolicy: .bufferingNewest(64))
+        eventObservers[id] = continuation
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.removeEventObserver(id) }
+        }
+        return stream
+    }
+
+    private func removeEventObserver(_ id: UUID) {
+        eventObservers[id] = nil
+    }
+
+    /// Açık ana bağlantıların oturum sayısı ve programları. Ana süreçte kontrol soketine bağlı kabul edilmiş soketler sayılır;
+    /// okunamazsa sayı nil kalır (sayı uydurulmaz). Programlar, gerçekten bağlı görülmüş ve hâlâ bağlı ssh süreçlerinindir;
+    /// sayıdan az ise eksik kadarı "Bilinmeyen program" sayılır.
+    public func usage() async -> [UUID: ServerUsage] {
+        guard running else { return [:] }
+        var result: [UUID: ServerUsage] = [:]
+        for (id, master) in masters where !master.process.hasExited {
+            guard let sockets = LocalSessionProbe.sockets(of: master.process.identity) else {
+                result[id] = ServerUsage(sessions: nil)
+                continue
+            }
+            let count = LocalSessionProbe.sessionCount(in: sockets, controlPath: master.controlPath)
+            var programs: [String] = []
+            var known = 0
+            for session in enteredSessions where session.serverID == id {
+                guard let live = LocalSessionProbe.sockets(of: session.identity),
+                      LocalSessionProbe.isConnected(live, controlPath: master.controlPath) else { continue }
+                known += 1
+                let name = session.program ?? Self.unknownProgram
+                if !programs.contains(name) { programs.append(name) }
+            }
+            if count > known, !programs.contains(Self.unknownProgram) { programs.append(Self.unknownProgram) }
+            result[id] = ServerUsage(sessions: count, programs: programs)
+        }
+        dropFinishedSessions()
+        return result
+    }
+
+    /// Kapanmış ya da artık bağlı olmayan ssh süreçleri listeden düşer.
+    private func dropFinishedSessions() {
+        enteredSessions.removeAll { session in
+            let path = layout.controlPath(for: session.serverID)
+            guard let live = ProcessInfoReader.identity(of: session.identity.pid), live.sameStart(as: session.identity),
+                  let sockets = LocalSessionProbe.sockets(of: session.identity) else {
+                watchedSessions.remove(ProcessKey(session.identity))
+                return true
+            }
+            if LocalSessionProbe.isConnected(sockets, controlPath: path) { return false }
+            watchedSessions.remove(ProcessKey(session.identity))
+            return true
+        }
+    }
+
     // MARK: Askpass
 
     /// gg-ssh askpass isteği. Sırrı yalnız şu durumda verir: numara açık bir denemeye ait, karşı ucun ebeveyni o
@@ -726,6 +906,7 @@ public actor SSHSessionManager: SSHSessionService {
     // MARK: Testler için
 
     func masterIdentity(for id: UUID) -> SSHProcessIdentity? { masters[id]?.process.identity }
+    func setProgramResolver(_ resolver: @escaping @Sendable (SSHProcessIdentity) async -> String?) { programResolver = resolver }
     func setAgentReadyHook(_ hook: (@Sendable (String) async -> Void)?) { agentReadyHook = hook }
     func currentState(for id: UUID) -> SSHSessionState { states[id] ?? .closed }
     func liveChildIdentities() -> [SSHProcessIdentity] { children.values.map(\.identity) }

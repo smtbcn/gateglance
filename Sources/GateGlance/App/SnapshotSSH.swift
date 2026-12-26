@@ -21,7 +21,7 @@ extension SnapshotMode {
         connector: SSHConnectorStatus? = .installed, bypass: Set<UUID> = [], loadError: String? = nil,
         rowNotices: [UUID: String] = [:], busy: Set<UUID> = [], connectorError: String? = nil,
         connectorPending: SSHModel.ConnectorAction? = nil, sessionError: String? = nil,
-        tryResults: [UUID: SSHTryResult] = [:], trying: Set<UUID> = []
+        tryResults: [UUID: SSHTryResult] = [:], trying: Set<UUID> = [], usage: [UUID: ServerUsage] = [:]
     ) -> SSHModel {
         let servers: SSHServerService = simulated ? FakeSSHServerService(seed: []) : RealSSHStub()
         // Ayarlar penceresi açılınca durum hizmetten yeniden okunur; hizmet istenen durumu döndürmezse görüntü yanlış olur.
@@ -32,7 +32,7 @@ extension SnapshotMode {
             servers: servers, sessions: sessions, entries: entries, states: allStates,
             connector: connector, bypass: bypass, loadError: loadError, rowNotices: rowNotices, busy: busy,
             connectorError: connectorError, connectorPending: connectorPending, sessionError: sessionError,
-            tryResults: tryResults, trying: trying
+            tryResults: tryResults, trying: trying, usage: usage
         )
     }
 

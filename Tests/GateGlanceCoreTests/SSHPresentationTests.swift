@@ -82,13 +82,86 @@ final class SSHPresentationTests: XCTestCase {
 
     func testPasswordlessRows() {
         let ready = entry(mode: .passwordless, keys: [ed25519], password: true)
-        XCTAssertEqual(status(ready).text, "Şifresiz")
-        XCTAssertEqual(status(ready, session: .closed).text, "Şifresiz")
+        XCTAssertEqual(status(ready).text, "Hazır")
+        XCTAssertEqual(status(ready, session: .closed).text, "Hazır")
+        XCTAssertEqual(status(ready).tone, .neutral)
         XCTAssertEqual(status(ready, session: .opening).text, "Şifresiz · Bağlanıyor…")
         let open = status(ready, session: .open)
         XCTAssertEqual(open.text, "Şifresiz · Bağlı")
         XCTAssertEqual(open.tone, .good)
         XCTAssertEqual(status(ready, vpn: .missing).text, "Şifresiz · VPN kapalı")
+    }
+
+    // MARK: Ana sayfa durum metni
+
+    private var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Istanbul")!
+        return calendar
+    }
+
+    /// 26 Aralık 2026 15:00 (İstanbul).
+    private var now: Date { calendar.date(from: DateComponents(year: 2026, month: 12, day: 26, hour: 15, minute: 0))! }
+
+    private func home(
+        _ entry: SSHServerEntry, session: SSHSessionState? = nil, vpn: SSHPresentation.VPNNeed = .none, bypass: Bool = false,
+        usage: ServerUsage? = nil, last: Date? = nil
+    ) -> String {
+        SSHPresentation.homeStatus(
+            entry: entry, session: session, vpn: vpn, bypassWarning: bypass, usage: usage, lastEntry: last, now: now, calendar: calendar
+        )
+    }
+
+    func testHomeStatusForOpenPasswordlessServer() {
+        let ready = entry(mode: .passwordless, keys: [ed25519], password: true)
+        XCTAssertEqual(home(ready, session: .open, usage: ServerUsage(sessions: 2, programs: ["Claude", "Terminal"])), "Kullanılıyor · 2 oturum")
+        XCTAssertEqual(home(ready, session: .open, usage: ServerUsage(sessions: 1)), "Kullanılıyor · 1 oturum")
+        XCTAssertEqual(home(ready, session: .open, usage: ServerUsage(sessions: 0)), "Bağlı · boşta")
+        // Oturum sayısı ölçülemediyse sayı uydurulmaz.
+        XCTAssertEqual(home(ready, session: .open, usage: ServerUsage(sessions: nil)), "Bağlı")
+        XCTAssertEqual(home(ready, session: .open), "Bağlı")
+    }
+
+    func testHomeStatusReadyShowsLastEntry() {
+        let ready = entry(mode: .passwordless, keys: [ed25519], password: true)
+        XCTAssertEqual(home(ready), "Hazır")
+        XCTAssertEqual(home(ready, session: .closed), "Hazır")
+        let today = calendar.date(from: DateComponents(year: 2026, month: 12, day: 26, hour: 14, minute: 20))!
+        XCTAssertEqual(home(ready, last: today), "Hazır · son giriş 14:20")
+        let yesterday = calendar.date(from: DateComponents(year: 2026, month: 12, day: 25, hour: 9, minute: 5))!
+        XCTAssertEqual(home(ready, last: yesterday), "Hazır · son giriş dün 09:05")
+        let older = calendar.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 14, minute: 20))!
+        XCTAssertEqual(home(ready, last: older), "Hazır · son giriş 24 Ara 14:20")
+        // Son giriş yalnız "Hazır" satırında yazılır.
+        XCTAssertEqual(home(ready, session: .open, last: today), "Bağlı")
+    }
+
+    func testHomeStatusClosedAccessAndPrompt() {
+        let closed = entry(mode: .passwordless, access: false, keys: [ed25519], password: true)
+        XCTAssertEqual(home(closed, session: .open, usage: ServerUsage(sessions: 3)), "Kapalı")
+        XCTAssertEqual(home(entry(access: false)), "Kapalı")
+        XCTAssertEqual(home(entry()), "Terminalde girerken şifre sorar")
+        XCTAssertEqual(home(entry(), vpn: .satisfied), "Terminalde girerken şifre sorar")
+        XCTAssertEqual(home(entry(), vpn: .missing), "VPN kapalı")
+        XCTAssertEqual(home(entry(), bypass: true), "Anahtarla atlanabilir")
+    }
+
+    func testHomeStatusProblemsDropTheModePrefix() {
+        let ready = entry(mode: .passwordless, keys: [ed25519], key: true)
+        XCTAssertEqual(home(ready, session: .opening), "Bağlanıyor…")
+        XCTAssertEqual(home(ready, vpn: .missing), "VPN kapalı")
+        XCTAssertEqual(home(ready, session: .failed(.wrongCredentials)), "Giriş reddedildi")
+        XCTAssertEqual(home(ready, session: .failed(.hostKeyChanged)), "Anahtar değişti")
+        XCTAssertEqual(home(entry(mode: .passwordless, keys: [], password: true)), "Anahtar onaysız")
+        XCTAssertEqual(home(entry(mode: .passwordless, keys: [ed25519])), "Giriş bilgisi yok")
+    }
+
+    func testHomeProgramsText() {
+        XCTAssertNil(SSHPresentation.homePrograms(nil))
+        XCTAssertNil(SSHPresentation.homePrograms(ServerUsage(sessions: 0)))
+        XCTAssertEqual(SSHPresentation.homePrograms(ServerUsage(sessions: 1, programs: ["Claude"])), "Claude")
+        XCTAssertEqual(SSHPresentation.homePrograms(ServerUsage(sessions: 2, programs: ["Claude", "Terminal"])), "Claude, Terminal")
+        XCTAssertEqual(SSHPresentation.homePrograms(ServerUsage(sessions: 3, programs: ["Claude", "Terminal", "VS Code", "Xcode"])), "Claude, Terminal +2")
     }
 
     func testPasswordlessProblemsComeFirst() {
